@@ -1,0 +1,2325 @@
+//! Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with `std.json` interoperability.
+
+import core.math
+import std.json
+
+const MAX_NESTING_DEPTH: I64 = 256
+const MAX_I64_AS_U64: U64 = 0x7FFFFFFFFFFFFFFFu64
+const MIN_I64_AS_U64: U64 = 0x8000000000000000u64
+const MAX_U32_AS_I64: I64 = 4294967295
+const MAX_U32_AS_U64: U64 = 0xFFFFFFFFu64
+const TIMESTAMP_EXT_TYPE: I8 = -1 as I8
+
+/// Dynamically typed binary value shared across MessagePack, RFC 8949 CBOR, and JSON bridges.
+pub enum Value {
+	Nil
+	Bool(Bool)
+	Int(I64)
+	Uint(U64)
+	Float(F64)
+	Str(String)
+	Bin(List[U8])
+	Array(List[Value])
+	Map(List[struct(Value, Value)])
+	Ext(I8, List[U8])
+	Tag(U64, ^Value)
+	Simple(U8)
+}
+
+// ============================================================================
+// IEEE-754 Bit-Cast & Half/Single/Double Conversion Helpers
+// ============================================================================
+
+/// Reinterprets an IEEE-754 `F64` as its raw 64-bit unsigned integer bit pattern.
+pub fun F64ToBits(v: F64) -> U64 {
+	unsafe {
+		var f: F64 = v
+		*(&f as *U64)
+	}
+}
+
+/// Reinterprets a raw 64-bit unsigned integer bit pattern as an IEEE-754 `F64`.
+pub fun F64FromBits(bits: U64) -> F64 {
+	unsafe {
+		var b: U64 = bits
+		*(&b as *F64)
+	}
+}
+
+/// Reinterprets an IEEE-754 `F32` as its raw 32-bit unsigned integer bit pattern.
+pub fun F32ToBits(v: F32) -> U32 {
+	unsafe {
+		var f: F32 = v
+		*(&f as *U32)
+	}
+}
+
+/// Reinterprets a raw 32-bit unsigned integer bit pattern as an IEEE-754 `F32`.
+pub fun F32FromBits(bits: U32) -> F32 {
+	unsafe {
+		var b: U32 = bits
+		*(&b as *F32)
+	}
+}
+
+/// Converts a 16-bit IEEE-754 binary16 (half-precision) bit pattern into an exact `F64`.
+pub fun DecodeFloat16Bits(half: U16) -> F64 {
+	let h = half as U64
+	let sign64 = (h >> 15u64 & 1u64) << 63u64
+	let exp = h >> 10u64 & 0x1Fu64
+	let mant = h & 0x03FFu64
+
+	if exp == 0u64 {
+		if mant == 0u64 { return F64FromBits(sign64) }
+		var m = mant
+		var e64: U64 = 1009u64 // 1023 - 14
+		for m & 0x0400u64 == 0u64 {
+			m = m << 1u64
+			e64 -= 1u64
+		}
+		let m64 = (m & 0x03FFu64) << 42u64
+		return F64FromBits(sign64 | e64 << 52u64 | m64)
+	}
+
+	if exp == 0x1Fu64 {
+		if mant == 0u64 { return F64FromBits(sign64 | 0x7FFu64 << 52u64) }
+		return F64FromBits(sign64 | 0x7FFu64 << 52u64 | 0x8000000000000u64 | mant << 42u64)
+	}
+
+	let e64 = exp + 1008u64 // 1023 - 15
+	let m64 = mant << 42u64
+	F64FromBits(sign64 | e64 << 52u64 | m64)
+}
+
+/// Converts a 32-bit IEEE-754 binary32 (single-precision) bit pattern into an exact `F64`.
+pub fun DecodeFloat32Bits(bits32: U32) -> F64 {
+	let b = bits32 as U64
+	let sign64 = (b >> 31u64 & 1u64) << 63u64
+	let exp = b >> 23u64 & 0xFFu64
+	let mant = b & 0x7FFFFFu64
+
+	if exp == 0u64 {
+		if mant == 0u64 { return F64FromBits(sign64) }
+		var m = mant
+		var e64: U64 = 897u64 // 1023 - 126
+		for m & 0x800000u64 == 0u64 {
+			m = m << 1u64
+			e64 -= 1u64
+		}
+		let m64 = (m & 0x7FFFFFu64) << 29u64
+		return F64FromBits(sign64 | e64 << 52u64 | m64)
+	}
+
+	if exp == 0xFFu64 {
+		if mant == 0u64 { return F64FromBits(sign64 | 0x7FFu64 << 52u64) }
+		return F64FromBits(sign64 | 0x7FFu64 << 52u64 | 0x8000000000000u64 | mant << 29u64)
+	}
+
+	let e64 = exp + 896u64 // 1023 - 127
+	let m64 = mant << 29u64
+	F64FromBits(sign64 | e64 << 52u64 | m64)
+}
+
+fun IsNanBits64(bits64: U64) -> Bool {
+	let exp = bits64 >> 52u64 & 0x7FFu64
+	let mant = bits64 & 0xFFFFFFFFFFFFFu64
+	exp == 0x7FFu64 && mant != 0u64
+}
+
+fun IsInfiniteBits64(bits64: U64) -> Bool {
+	let exp = bits64 >> 52u64 & 0x7FFu64
+	let mant = bits64 & 0xFFFFFFFFFFFFFu64
+	exp == 0x7FFu64 && mant == 0u64
+}
+
+fun TryF64BitsToF16Exact(bits64: U64) -> ?U16 {
+	if IsNanBits64(bits64) { return .Some(0x7E00u16) }
+	let sign16 = (bits64 >> 63u64 & 1u64) << 15u64
+	let exp64 = bits64 >> 52u64 & 0x7FFu64
+	let mant64 = bits64 & 0xFFFFFFFFFFFFFu64
+
+	if exp64 == 0u64 && mant64 == 0u64 { return .Some(sign16 as U16) }
+	if exp64 == 0x7FFu64 && mant64 == 0u64 {
+		return .Some((sign16 | 0x7C00u64) as U16)
+	}
+	if exp64 == 0u64 { return .None }
+
+	let unbiased = exp64 as I64 - 1023
+	var candidate: U16 = 0u16
+	if unbiased >= -14 && unbiased <= 15 {
+		let lowMask = (1u64 << 42u64) - 1u64
+		if mant64 & lowMask != 0u64 { return .None }
+		let exp16 = (unbiased + 15) as U64
+		let mant16 = mant64 >> 42u64
+		candidate = (sign16 | exp16 << 10u64 | mant16) as U16
+	} else if unbiased >= -24 && unbiased <= -15 {
+		let shift = (42 + (-14 - unbiased)) as U64
+		let sig = 1u64 << 52u64 | mant64
+		let lowMask = (1u64 << shift) - 1u64
+		if sig & lowMask != 0u64 { return .None }
+		let mant16 = sig >> shift
+		candidate = (sign16 | mant16) as U16
+	} else {
+		return .None
+	}
+
+	if F64ToBits(DecodeFloat16Bits(candidate)) == bits64 {
+		.Some(candidate)
+	} else {
+		.None
+	}
+}
+
+fun TryF64BitsToF32Exact(bits64: U64) -> ?U32 {
+	if IsNanBits64(bits64) { return .Some(0x7FC00000u32) }
+	let sign32 = (bits64 >> 63u64 & 1u64) << 31u64
+	let exp64 = bits64 >> 52u64 & 0x7FFu64
+	let mant64 = bits64 & 0xFFFFFFFFFFFFFu64
+
+	if exp64 == 0u64 && mant64 == 0u64 { return .Some(sign32 as U32) }
+	if exp64 == 0x7FFu64 && mant64 == 0u64 {
+		return .Some((sign32 | 0x7F800000u64) as U32)
+	}
+	if exp64 == 0u64 { return .None }
+
+	let unbiased = exp64 as I64 - 1023
+	var candidate: U32 = 0u32
+	if unbiased >= -126 && unbiased <= 127 {
+		let lowMask = (1u64 << 29u64) - 1u64
+		if mant64 & lowMask != 0u64 { return .None }
+		let exp32 = (unbiased + 127) as U64
+		let mant32 = mant64 >> 29u64
+		candidate = (sign32 | exp32 << 23u64 | mant32) as U32
+	} else if unbiased >= -149 && unbiased <= -127 {
+		let shift = (29 + (-126 - unbiased)) as U64
+		let sig = 1u64 << 52u64 | mant64
+		let lowMask = (1u64 << shift) - 1u64
+		if sig & lowMask != 0u64 { return .None }
+		let mant32 = sig >> shift
+		candidate = (sign32 | mant32) as U32
+	} else {
+		return .None
+	}
+
+	if F64ToBits(DecodeFloat32Bits(candidate)) == bits64 {
+		.Some(candidate)
+	} else {
+		.None
+	}
+}
+
+// ============================================================================
+// Byte, Endianness, Hex, and UTF-8 Helpers
+// ============================================================================
+
+/// Converts a `String`'s raw UTF-8 bytes into a `List[U8]`.
+pub fun StringToBytes(s: String) -> List[U8] {
+	let out: List[U8] = []
+	var i: I64 = 0
+	for i < s.Len() {
+		out.Push(s.ByteAt(i))
+		i += 1
+	}
+	out
+}
+
+/// Converts raw `bytes` into a `String` without UTF-8 validation.
+pub fun BytesToString(bytes: List[U8]) -> String {
+	let sb = StringBuilder.New()
+	for b in bytes {
+		sb.AppendByte(b)
+	}
+	sb.Build()
+}
+
+/// Returns `true` if `a` and `b` have identical byte length and contents.
+pub fun EqualBytes(a: List[U8], b: List[U8]) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var i: I64 = 0
+	for i < a.Len() {
+		if a[i] != b[i] { return false }
+		i += 1
+	}
+	true
+}
+
+/// Encodes `bytes` as a lowercase hexadecimal string.
+pub fun HexEncodeBytes(bytes: List[U8]) -> String {
+	let hex = "0123456789abcdef"
+	let sb = StringBuilder.New()
+	for b in bytes {
+		let v = b as I64
+		sb.AppendByte(hex.ByteAt(v >> 4 & 15))
+		sb.AppendByte(hex.ByteAt(v & 15))
+	}
+	sb.Build()
+}
+
+fun HexDigitVal(b: U8) -> I64 {
+	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
+	if b >= b'a' && b <= b'f' { return 10 + (b - b'a') as I64 }
+	if b >= b'A' && b <= b'F' { return 10 + (b - b'A') as I64 }
+	-1
+}
+
+/// Decodes a hexadecimal string (ignoring optional ASCII spaces) into a `List[U8]`.
+pub fun HexDecodeBytes(hexStr: String) -> List[U8] ! String {
+	let clean: List[U8] = []
+	var i: I64 = 0
+	for i < hexStr.Len() {
+		let b = hexStr.ByteAt(i)
+		if b != b' ' && b != b'\t' && b != b'\n' && b != b'\r' {
+			clean.Push(b)
+		}
+		i += 1
+	}
+	if clean.Len() % 2 != 0 { return .Err("msgpack: odd hex string length") }
+	let out: List[U8] = []
+	var j: I64 = 0
+	for j < clean.Len() {
+		let hi = HexDigitVal(clean[j])
+		let lo = HexDigitVal(clean[j + 1])
+		if hi < 0 || lo < 0 { return .Err("msgpack: invalid hex digit") }
+		out.Push((hi << 4 | lo) as U8)
+		j += 2
+	}
+	.Ok(out)
+}
+
+fun WriteBeU16(out: List[U8], v: U16) {
+	out.Push((v >> 8u16 & 0xFFu16) as U8)
+	out.Push((v & 0xFFu16) as U8)
+}
+
+fun WriteBeU32(out: List[U8], v: U32) {
+	out.Push((v >> 24u32 & 0xFFu32) as U8)
+	out.Push((v >> 16u32 & 0xFFu32) as U8)
+	out.Push((v >> 8u32 & 0xFFu32) as U8)
+	out.Push((v & 0xFFu32) as U8)
+}
+
+fun WriteBeU64(out: List[U8], v: U64) {
+	out.Push((v >> 56u64 & 0xFFu64) as U8)
+	out.Push((v >> 48u64 & 0xFFu64) as U8)
+	out.Push((v >> 40u64 & 0xFFu64) as U8)
+	out.Push((v >> 32u64 & 0xFFu64) as U8)
+	out.Push((v >> 24u64 & 0xFFu64) as U8)
+	out.Push((v >> 16u64 & 0xFFu64) as U8)
+	out.Push((v >> 8u64 & 0xFFu64) as U8)
+	out.Push((v & 0xFFu64) as U8)
+}
+
+fun ReadBeU16(data: List[U8], pos: I64) -> U16 {
+	let b0 = data[pos] as U16
+	let b1 = data[pos + 1] as U16
+	b0 << 8u16 | b1
+}
+
+fun ReadBeU32(data: List[U8], pos: I64) -> U32 {
+	let b0 = data[pos] as U32
+	let b1 = data[pos + 1] as U32
+	let b2 = data[pos + 2] as U32
+	let b3 = data[pos + 3] as U32
+	b0 << 24u32 | b1 << 16u32 | b2 << 8u32 | b3
+}
+
+fun ReadBeU64(data: List[U8], pos: I64) -> U64 {
+	let hi = ReadBeU32(data, pos) as U64
+	let lo = ReadBeU32(data, pos + 4) as U64
+	hi << 32u64 | lo
+}
+
+fun SliceBytes(data: List[U8], start: I64, endExclusive: I64) -> List[U8] {
+	let out: List[U8] = []
+	var i = start
+	for i < endExclusive {
+		out.Push(data[i])
+		i += 1
+	}
+	out
+}
+
+fun SliceBytesToString(data: List[U8], start: I64, endExclusive: I64) -> String {
+	let sb = StringBuilder.New()
+	var i = start
+	for i < endExclusive {
+		sb.AppendByte(data[i])
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Validates that `data[start..endExclusive]` is strictly well-formed RFC 3629 UTF-8.
+pub fun IsValidUtf8Slice(data: List[U8], start: I64, endExclusive: I64) -> Bool {
+	var i = start
+	for i < endExclusive {
+		let b0 = data[i]
+		if b0 <= 0x7Fu8 {
+			i += 1
+			continue
+		}
+		if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
+			if i + 1 >= endExclusive { return false }
+			let b1 = data[i + 1]
+			if b1 & 0xC0u8 != 0x80u8 { return false }
+			i += 2
+			continue
+		}
+		if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
+			if i + 2 >= endExclusive { return false }
+			let b1 = data[i + 1]
+			let b2 = data[i + 2]
+			if b2 & 0xC0u8 != 0x80u8 { return false }
+			if b0 == 0xE0u8 {
+				if b1 < 0xA0u8 || b1 > 0xBFu8 { return false }
+			} else if b0 == 0xEDu8 {
+				if b1 < 0x80u8 || b1 > 0x9Fu8 { return false }
+			} else {
+				if b1 & 0xC0u8 != 0x80u8 { return false }
+			}
+			i += 3
+			continue
+		}
+		if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
+			if i + 3 >= endExclusive { return false }
+			let b1 = data[i + 1]
+			let b2 = data[i + 2]
+			let b3 = data[i + 3]
+			if b2 & 0xC0u8 != 0x80u8 || b3 & 0xC0u8 != 0x80u8 { return false }
+			if b0 == 0xF0u8 {
+				if b1 < 0x90u8 || b1 > 0xBFu8 { return false }
+			} else if b0 == 0xF4u8 {
+				if b1 < 0x80u8 || b1 > 0x8Fu8 { return false }
+			} else {
+				if b1 & 0xC0u8 != 0x80u8 { return false }
+			}
+			i += 4
+			continue
+		}
+		return false
+	}
+	true
+}
+
+/// Validates that `s` contains strictly well-formed RFC 3629 UTF-8 bytes.
+pub fun IsValidUtf8(s: String) -> Bool {
+	IsValidUtf8Slice(StringToBytes(s), 0, s.Len())
+}
+
+// ============================================================================
+// MessagePack Timestamp (`ext -1`) & Value Helpers
+// ============================================================================
+
+/// Constructs a canonical MessagePack Timestamp (`ext -1`) value in 32-bit, 64-bit, or 96-bit layout.
+/// If `nsec >= 1_000_000_000`, excess seconds are carried into `sec`.
+pub fun Timestamp(sec: I64, nsec: U32) -> Value {
+	var s = sec
+	var ns = nsec
+	if ns >= 1000000000u32 {
+		s += (ns / 1000000000u32) as I64
+		ns = ns % 1000000000u32
+	}
+	var payload: List[U8] = []
+	if s >= 0 && s >> 34 == 0 {
+		let data64 = ns as U64 << 34u64 | s as U64
+		if data64 & 0xFFFFFFFF00000000u64 == 0u64 {
+			WriteBeU32(payload, data64 as U32)
+		} else {
+			WriteBeU64(payload, data64)
+		}
+	} else {
+		WriteBeU32(payload, ns)
+		WriteBeU64(payload, s as U64)
+	}
+	Value.Ext(TIMESTAMP_EXT_TYPE, payload)
+}
+
+/// Constructs a MessagePack Timestamp (`ext -1`) after checking `nsec <= 999_999_999`.
+pub fun TimestampChecked(sec: I64, nsec: U32) -> Value ! String {
+	if nsec > 999999999u32 {
+		return .Err("msgpack: timestamp nanoseconds exceed 999999999")
+	}
+	.Ok(Timestamp(sec, nsec))
+}
+
+/// Decodes a MessagePack Timestamp (`ext -1` with 4-, 8-, or 12-byte payload) into `.(sec, nsec)`.
+pub fun DecodeTimestamp(v: Value) -> ?struct(I64, U32) {
+	match v {
+		.Ext(extType, payload) => {
+			if extType != TIMESTAMP_EXT_TYPE { return .None }
+			let n = payload.Len()
+			if n == 4 {
+				let sec = ReadBeU32(payload, 0) as I64
+				return .Some(.(sec, 0u32))
+			}
+			if n == 8 {
+				let data64 = ReadBeU64(payload, 0)
+				let nsec = (data64 >> 34u64) as U32
+				if nsec > 999999999u32 { return .None }
+				let sec = (data64 & 0x00000003FFFFFFFFu64) as I64
+				return .Some(.(sec, nsec))
+			}
+			if n == 12 {
+				let nsec = ReadBeU32(payload, 0)
+				if nsec > 999999999u32 { return .None }
+				let sec = ReadBeU64(payload, 4) as I64
+				return .Some(.(sec, nsec))
+			}
+			.None
+		}
+		_ => .None
+	}
+}
+
+/// Wraps `item` in a CBOR Major Type 6 semantic tag (`Value.Tag(tag, box item)`).
+pub fun Tagged(tag: U64, item: Value) -> Value {
+	Value.Tag(tag, box item)
+}
+
+/// Builds a `Value.Map` from `(String, Value)` entries.
+pub fun FromStringMap(entries: List[struct(String, Value)]) -> Value {
+	let out: List[struct(Value, Value)] = []
+	for pair in entries {
+		out.Push(.(Value.Str(pair.0), pair.1))
+	}
+	Value.Map(out)
+}
+
+def Value {
+	/// Returns a lowercase type name describing this variant.
+	pub fun Kind(self) -> String {
+		match self {
+			.Nil => "nil"
+			.Bool(_) => "bool"
+			.Int(_) => "int"
+			.Uint(_) => "uint"
+			.Float(_) => "float"
+			.Str(_) => "str"
+			.Bin(_) => "bin"
+			.Array(_) => "array"
+			.Map(_) => "map"
+			.Ext(_, _) => "ext"
+			.Tag(_, _) => "tag"
+			.Simple(_) => "simple"
+		}
+	}
+
+	/// Returns `true` when this value is `Value.Nil`.
+
+	pub fun IsNil(self) -> Bool {
+		match self {
+			.Nil => true
+			_ => false
+		}
+	}
+
+	/// Extracts the boolean payload if this value is `Value.Bool`.
+
+	pub fun AsBool(self) -> ?Bool {
+		match self {
+			.Bool(b) => .Some(b)
+			_ => .None
+		}
+	}
+
+	/// Extracts an `I64` if this value is `Int` or a `Uint` within `0..=I64_MAX`.
+
+	pub fun AsInt(self) -> ?I64 {
+		match self {
+			.Int(n) => .Some(n)
+			.Uint(u) => {
+				if u <= MAX_I64_AS_U64 {
+					.Some(u as I64)
+				} else {
+					.None
+				}
+			}
+			_ => .None
+		}
+	}
+
+	/// Extracts a `U64` if this value is `Uint` or a non-negative `Int`.
+
+	pub fun AsUint(self) -> ?U64 {
+		match self {
+			.Uint(u) => .Some(u)
+			.Int(n) => {
+				if n >= 0 {
+					.Some(n as U64)
+				} else {
+					.None
+				}
+			}
+			_ => .None
+		}
+	}
+
+	/// Extracts the `F64` payload if this value is `Value.Float`.
+
+	pub fun AsFloat(self) -> ?F64 {
+		match self {
+			.Float(f) => .Some(f)
+			_ => .None
+		}
+	}
+
+	/// Extracts a numeric `F64` from `Float`, `Int`, or `Uint`.
+
+	pub fun AsNumber(self) -> ?F64 {
+		match self {
+			.Float(f) => .Some(f)
+			.Int(n) => .Some(n as F64)
+			.Uint(u) => .Some(u as F64)
+			_ => .None
+		}
+	}
+
+	/// Extracts the `String` payload if this value is `Value.Str`.
+
+	pub fun AsStr(self) -> ?String {
+		match self {
+			.Str(s) => .Some(s)
+			_ => .None
+		}
+	}
+
+	/// Extracts the byte list if this value is `Value.Bin`.
+
+	pub fun AsBin(self) -> ?List[U8] {
+		match self {
+			.Bin(b) => .Some(b)
+			_ => .None
+		}
+	}
+
+	/// Extracts the element list if this value is `Value.Array`.
+
+	pub fun AsArray(self) -> ?List[Value] {
+		match self {
+			.Array(items) => .Some(items)
+			_ => .None
+		}
+	}
+
+	/// Extracts the key-value entry list if this value is `Value.Map`.
+
+	pub fun AsMap(self) -> ?List[struct(Value, Value)] {
+		match self {
+			.Map(entries) => .Some(entries)
+			_ => .None
+		}
+	}
+
+	/// Extracts `.(extType, payload)` if this value is `Value.Ext`.
+
+	pub fun AsExt(self) -> ?struct(I8, List[U8]) {
+		match self {
+			.Ext(t, data) => .Some(.(t, data))
+			_ => .None
+		}
+	}
+
+	/// Decodes `.(sec, nsec)` if this value is a valid MessagePack Timestamp (`ext -1`).
+
+	pub fun AsTimestamp(self) -> ?struct(I64, U32) {
+		DecodeTimestamp(self)
+	}
+
+	/// Extracts `.(tag, inner)` if this value is `Value.Tag`.
+
+	pub fun AsTag(self) -> ?struct(U64, Value) {
+		match self {
+			.Tag(tag, inner) => .Some(.(tag, *inner))
+			_ => .None
+		}
+	}
+
+	/// Returns the number of elements/entries/bytes for `Array`, `Map`, `Str`, `Bin`, or `Ext`.
+
+	pub fun Len(self) -> I64 {
+		match self {
+			.Array(items) => items.Len()
+			.Map(entries) => entries.Len()
+			.Str(s) => s.Len()
+			.Bin(b) => b.Len()
+			.Ext(_, b) => b.Len()
+			_ => 0
+		}
+	}
+
+	/// Returns the element at `idx` if this value is `Value.Array` and `0 <= idx < len`.
+
+	pub fun At(self, idx: I64) -> ?Value {
+		match self {
+			.Array(items) => {
+				if idx < 0 || idx >= items.Len() { return .None }
+				.Some(items[idx])
+			}
+			_ => .None
+		}
+	}
+
+	/// Looks up a string key (`Value.Str(key)`) inside a `Value.Map`.
+
+	pub fun Get(self, key: String) -> ?Value {
+		match self {
+			.Map(entries) => {
+				for pair in entries {
+					if let .Str(k) = pair.0 {
+						if k == key { return .Some(pair.1) }
+					}
+				}
+				.None
+			}
+			_ => .None
+		}
+	}
+
+	/// Looks up an arbitrary `Value` key (integer, binary, tuple, etc.) inside a `Value.Map`.
+
+	pub fun GetByKey(self, key: Value) -> ?Value {
+		match self {
+			.Map(entries) => {
+				for pair in entries {
+					if pair.0.Equals(key) { return .Some(pair.1) }
+				}
+				.None
+			}
+			_ => .None
+		}
+	}
+
+	/// Returns `true` if this `Value.Map` contains string key `key`.
+
+	pub fun Has(self, key: String) -> Bool {
+		match self.Get(key) {
+			.Some(_) => true
+			.None => false
+		}
+	}
+
+	/// Returns `true` if this `Value.Map` contains general key `key`.
+
+	pub fun HasKey(self, key: Value) -> Bool {
+		match self.GetByKey(key) {
+			.Some(_) => true
+			.None => false
+		}
+	}
+
+	/// Recursively removes CBOR `Value.Tag` wrappers, returning the underlying data tree.
+
+	pub fun UnwrapTags(self) -> Value {
+		match self {
+			.Tag(_, inner) => (*inner).UnwrapTags()
+			.Array(items) => {
+				let out: List[Value] = []
+				for item in items {
+					out.Push(item.UnwrapTags())
+				}
+				Value.Array(out)
+			}
+			.Map(entries) => {
+				let out: List[struct(Value, Value)] = []
+				for pair in entries {
+					out.Push(.(pair.0.UnwrapTags(), pair.1.UnwrapTags()))
+				}
+				Value.Map(out)
+			}
+			_ => self
+		}
+	}
+
+	/// Deep structural equality check (`NaN == NaN` is `true`, and non-negative `Int(n)` equals `Uint(n)`).
+
+	pub fun Equals(self, other: Value) -> Bool {
+		match self {
+			.Nil => other.IsNil()
+			.Bool(a) => {
+				match other {
+					.Bool(b) => a == b
+					_ => false
+				}
+			}
+			.Int(a) => {
+				match other {
+					.Int(b) => a == b
+					.Uint(bu) => a >= 0 && a as U64 == bu
+					_ => false
+				}
+			}
+			.Uint(au) => {
+				match other {
+					.Uint(bu) => au == bu
+					.Int(b) => b >= 0 && au == b as U64
+					_ => false
+				}
+			}
+			.Float(a) => {
+				match other {
+					.Float(b) => {
+						if a != a && b != b { return true }
+						a == b
+					}
+					_ => false
+				}
+			}
+			.Str(a) => {
+				match other {
+					.Str(b) => a == b
+					_ => false
+				}
+			}
+			.Bin(a) => {
+				match other {
+					.Bin(b) => EqualBytes(a, b)
+					_ => false
+				}
+			}
+			.Array(a) => {
+				match other {
+					.Array(b) => {
+						if a.Len() != b.Len() { return false }
+						var i: I64 = 0
+						for i < a.Len() {
+							if !a[i].Equals(b[i]) { return false }
+							i += 1
+						}
+						true
+					}
+					_ => false
+				}
+			}
+			.Map(a) => {
+				match other {
+					.Map(b) => {
+						if a.Len() != b.Len() { return false }
+						var i: I64 = 0
+						for i < a.Len() {
+							if !a[i].0.Equals(b[i].0) || !a[i].1.Equals(b[i].1) { return false }
+							i += 1
+						}
+						true
+					}
+					_ => false
+				}
+			}
+			.Ext(at, ad) => {
+				match other {
+					.Ext(bt, bd) => at == bt && EqualBytes(ad, bd)
+					_ => false
+				}
+			}
+			.Tag(at, ai) => {
+				match other {
+					.Tag(bt, bi) => at == bt && (*ai).Equals(*bi)
+					_ => false
+				}
+			}
+			.Simple(a) => {
+				match other {
+					.Simple(b) => a == b
+					_ => false
+				}
+			}
+		}
+	}
+}
+
+// ============================================================================
+// MessagePack Wire Encoder & Decoder
+// ============================================================================
+
+fun EncodeMsgpackUint(out: List[U8], u: U64) {
+	if u <= 0x7Fu64 {
+		out.Push(u as U8)
+	} else if u <= 0xFFu64 {
+		out.Push(0xCCu8)
+		out.Push(u as U8)
+	} else if u <= 0xFFFFu64 {
+		out.Push(0xCDu8)
+		WriteBeU16(out, u as U16)
+	} else if u <= 0xFFFFFFFFu64 {
+		out.Push(0xCEu8)
+		WriteBeU32(out, u as U32)
+	} else {
+		out.Push(0xCFu8)
+		WriteBeU64(out, u)
+	}
+}
+
+fun EncodeMsgpackInt(out: List[U8], n: I64) {
+	if n >= 0 {
+		EncodeMsgpackUint(out, n as U64)
+		return
+	}
+	if n >= -32 {
+		out.Push((n & 0xFF) as U8)
+	} else if n >= -128 {
+		out.Push(0xD0u8)
+		out.Push((n & 0xFF) as U8)
+	} else if n >= -32768 {
+		out.Push(0xD1u8)
+		WriteBeU16(out, n as U64 as U16)
+	} else if n >= -2147483648 {
+		out.Push(0xD2u8)
+		WriteBeU32(out, n as U64 as U32)
+	} else {
+		out.Push(0xD3u8)
+		WriteBeU64(out, n as U64)
+	}
+}
+
+fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err("msgpack: maximum nesting depth exceeded")
+	}
+	match v {
+		.Nil => out.Push(0xC0u8)
+		.Bool(b) => out.Push(if b { 0xC3u8 } else { 0xC2u8 })
+		.Int(n) => EncodeMsgpackInt(out, n)
+		.Uint(u) => EncodeMsgpackUint(out, u)
+		.Float(f) => {
+			out.Push(0xCBu8)
+			WriteBeU64(out, F64ToBits(f))
+		}
+		.Str(s) => {
+			let n = s.Len()
+			if n > MAX_U32_AS_I64 {
+				return .Err("msgpack: string exceeds 32-bit byte length limit")
+			}
+			if n <= 31 {
+				out.Push((0xA0 | n) as U8)
+			} else if n <= 255 {
+				out.Push(0xD9u8)
+				out.Push(n as U8)
+			} else if n <= 65535 {
+				out.Push(0xDAu8)
+				WriteBeU16(out, n as U16)
+			} else {
+				out.Push(0xDBu8)
+				WriteBeU32(out, n as U32)
+			}
+			var i: I64 = 0
+			for i < n {
+				out.Push(s.ByteAt(i))
+				i += 1
+			}
+		}
+		.Bin(bytes) => {
+			let n = bytes.Len()
+			if n > MAX_U32_AS_I64 {
+				return .Err("msgpack: binary payload exceeds 32-bit byte length limit")
+			}
+			if n <= 255 {
+				out.Push(0xC4u8)
+				out.Push(n as U8)
+			} else if n <= 65535 {
+				out.Push(0xC5u8)
+				WriteBeU16(out, n as U16)
+			} else {
+				out.Push(0xC6u8)
+				WriteBeU32(out, n as U32)
+			}
+			for b in bytes {
+				out.Push(b)
+			}
+		}
+		.Array(items) => {
+			let n = items.Len()
+			if n > MAX_U32_AS_I64 {
+				return .Err("msgpack: array exceeds 32-bit element limit")
+			}
+			if n <= 15 {
+				out.Push((0x90 | n) as U8)
+			} else if n <= 65535 {
+				out.Push(0xDCu8)
+				WriteBeU16(out, n as U16)
+			} else {
+				out.Push(0xDDu8)
+				WriteBeU32(out, n as U32)
+			}
+			for item in items {
+				_ = try EncodeMsgpackInto(out, item, depth + 1)
+			}
+		}
+		.Map(entries) => {
+			let n = entries.Len()
+			if n > MAX_U32_AS_I64 { return .Err("msgpack: map exceeds 32-bit entry limit") }
+			if n <= 15 {
+				out.Push((0x80 | n) as U8)
+			} else if n <= 65535 {
+				out.Push(0xDEu8)
+				WriteBeU16(out, n as U16)
+			} else {
+				out.Push(0xDFu8)
+				WriteBeU32(out, n as U32)
+			}
+			for pair in entries {
+				_ = try EncodeMsgpackInto(out, pair.0, depth + 1)
+				_ = try EncodeMsgpackInto(out, pair.1, depth + 1)
+			}
+		}
+		.Ext(extType, payload) => {
+			let n = payload.Len()
+			if n > MAX_U32_AS_I64 {
+				return .Err("msgpack: ext payload exceeds 32-bit byte length limit")
+			}
+			let tByte = extType as U8
+			if n == 1 {
+				out.Push(0xD4u8)
+				out.Push(tByte)
+			} else if n == 2 {
+				out.Push(0xD5u8)
+				out.Push(tByte)
+			} else if n == 4 {
+				out.Push(0xD6u8)
+				out.Push(tByte)
+			} else if n == 8 {
+				out.Push(0xD7u8)
+				out.Push(tByte)
+			} else if n == 16 {
+				out.Push(0xD8u8)
+				out.Push(tByte)
+			} else if n <= 255 {
+				out.Push(0xC7u8)
+				out.Push(n as U8)
+				out.Push(tByte)
+			} else if n <= 65535 {
+				out.Push(0xC8u8)
+				WriteBeU16(out, n as U16)
+				out.Push(tByte)
+			} else {
+				out.Push(0xC9u8)
+				WriteBeU32(out, n as U32)
+				out.Push(tByte)
+			}
+			for b in payload {
+				out.Push(b)
+			}
+		}
+		.Tag(_, _) => {
+			return .Err("msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first")
+		}
+		.Simple(_) => {
+			return .Err("msgpack: CBOR Simple value cannot be encoded as MessagePack")
+		}
+	}
+	.Ok(true)
+}
+
+/// Serializes `v` into compact canonical MessagePack wire bytes.
+pub fun Encode(v: Value) -> List[U8] ! String {
+	var out: List[U8] = []
+	_ = try EncodeMsgpackInto(out, v, 0)
+	.Ok(out)
+}
+
+/// Encodes a 32-bit IEEE-754 float explicitly using the 5-byte MessagePack `float 32` (`0xca`) format.
+pub fun EncodeFloat32(f: F32) -> List[U8] {
+	var out: List[U8] = [0xCAu8]
+	WriteBeU32(out, F32ToBits(f))
+	out
+}
+
+fun DecodeMsgpackStr(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! String {
+	if byteLen < 0 || byteLen > data.Len() - pos {
+		return .Err("msgpack: truncated string payload")
+	}
+	let endPos = pos + byteLen
+	if !IsValidUtf8Slice(data, pos, endPos) {
+		return .Err("msgpack: invalid UTF-8 in string")
+	}
+	.Ok(.(Value.Str(SliceBytesToString(data, pos, endPos)), endPos))
+}
+
+fun DecodeMsgpackBin(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! String {
+	if byteLen < 0 || byteLen > data.Len() - pos {
+		return .Err("msgpack: truncated binary payload")
+	}
+	let endPos = pos + byteLen
+	.Ok(.(Value.Bin(SliceBytes(data, pos, endPos)), endPos))
+}
+
+fun DecodeMsgpackExt(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! String {
+	if pos >= data.Len() { return .Err("msgpack: truncated ext type byte") }
+	let extType = data[pos] as I8
+	let payloadStart = pos + 1
+	if byteLen < 0 || byteLen > data.Len() - payloadStart {
+		return .Err("msgpack: truncated ext payload")
+	}
+	let endPos = payloadStart + byteLen
+	.Ok(.(Value.Ext(extType, SliceBytes(data, payloadStart, endPos)), endPos))
+}
+
+fun DecodeMsgpackArray(data: List[U8], startPos: I64, count: I64, depth: I64) -> struct(Value, I64) ! String {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err("msgpack: maximum nesting depth exceeded")
+	}
+	if count < 0 || count > data.Len() - startPos {
+		return .Err("msgpack: truncated array payload")
+	}
+	let items: List[Value] = []
+	var pos = startPos
+	var i: I64 = 0
+	for i < count {
+		let elem = try DecodeMsgpackAtDepth(data, pos, depth + 1)
+		items.Push(elem.0)
+		pos = elem.1
+		i += 1
+	}
+	.Ok(.(Value.Array(items), pos))
+}
+
+fun DecodeMsgpackMap(data: List[U8], startPos: I64, count: I64, depth: I64) -> struct(Value, I64) ! String {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err("msgpack: maximum nesting depth exceeded")
+	}
+	if count < 0 || count > (data.Len() - startPos) / 2 {
+		return .Err("msgpack: truncated map payload")
+	}
+	let entries: List[struct(Value, Value)] = []
+	var pos = startPos
+	var i: I64 = 0
+	for i < count {
+		let k = try DecodeMsgpackAtDepth(data, pos, depth + 1)
+		let v = try DecodeMsgpackAtDepth(data, k.1, depth + 1)
+		entries.Push(.(k.0, v.0))
+		pos = v.1
+		i += 1
+	}
+	.Ok(.(Value.Map(entries), pos))
+}
+
+fun DecodeMsgpackAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, I64) ! String {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err("msgpack: maximum nesting depth exceeded")
+	}
+	if offset < 0 { return .Err("msgpack: negative decode offset") }
+	if offset >= data.Len() { return .Err("msgpack: unexpected end of input") }
+
+	let b = data[offset]
+	let next = offset + 1
+
+	// positive fixint: 0x00..0x7f
+	if b <= 0x7Fu8 { return .Ok(.(Value.Int(b as I64), next)) }
+	// fixmap: 0x80..0x8f
+	if b >= 0x80u8 && b <= 0x8Fu8 {
+		return DecodeMsgpackMap(data, next, (b & 0x0Fu8) as I64, depth)
+	}
+	// fixarray: 0x90..0x9f
+	if b >= 0x90u8 && b <= 0x9Fu8 {
+		return DecodeMsgpackArray(data, next, (b & 0x0Fu8) as I64, depth)
+	}
+	// fixstr: 0xa0..0xbf
+	if b >= 0xA0u8 && b <= 0xBFu8 {
+		return DecodeMsgpackStr(data, next, (b & 0x1Fu8) as I64)
+	}
+	// negative fixint: 0xe0..0xff
+	if b >= 0xE0u8 { return .Ok(.(Value.Int(b as I64 - 256), next)) }
+
+	if b == 0xC0u8 { return .Ok(.(Value.Nil, next)) }
+	if b == 0xC1u8 { return .Err("msgpack: encountered reserved format byte 0xc1") }
+	if b == 0xC2u8 { return .Ok(.(Value.Bool(false), next)) }
+	if b == 0xC3u8 { return .Ok(.(Value.Bool(true), next)) }
+
+	// bin 8 / 16 / 32
+	if b == 0xC4u8 {
+		if next >= data.Len() { return .Err("msgpack: truncated bin8 header") }
+		return DecodeMsgpackBin(data, next + 1, data[next] as I64)
+	}
+	if b == 0xC5u8 {
+		if next + 2 > data.Len() { return .Err("msgpack: truncated bin16 header") }
+		return DecodeMsgpackBin(data, next + 2, ReadBeU16(data, next) as I64)
+	}
+	if b == 0xC6u8 {
+		if next + 4 > data.Len() { return .Err("msgpack: truncated bin32 header") }
+		return DecodeMsgpackBin(data, next + 4, ReadBeU32(data, next) as I64)
+	}
+
+	// ext 8 / 16 / 32
+	if b == 0xC7u8 {
+		if next >= data.Len() { return .Err("msgpack: truncated ext8 header") }
+		return DecodeMsgpackExt(data, next + 1, data[next] as I64)
+	}
+	if b == 0xC8u8 {
+		if next + 2 > data.Len() { return .Err("msgpack: truncated ext16 header") }
+		return DecodeMsgpackExt(data, next + 2, ReadBeU16(data, next) as I64)
+	}
+	if b == 0xC9u8 {
+		if next + 4 > data.Len() { return .Err("msgpack: truncated ext32 header") }
+		return DecodeMsgpackExt(data, next + 4, ReadBeU32(data, next) as I64)
+	}
+
+	// float 32 / 64
+	if b == 0xCAu8 {
+		if next + 4 > data.Len() { return .Err("msgpack: truncated float32") }
+		let bits32 = ReadBeU32(data, next)
+		return .Ok(.(Value.Float(DecodeFloat32Bits(bits32)), next + 4))
+	}
+	if b == 0xCBu8 {
+		if next + 8 > data.Len() { return .Err("msgpack: truncated float64") }
+		let bits64 = ReadBeU64(data, next)
+		return .Ok(.(Value.Float(F64FromBits(bits64)), next + 8))
+	}
+
+	// uint 8 / 16 / 32 / 64
+	if b == 0xCCu8 {
+		if next >= data.Len() { return .Err("msgpack: truncated uint8") }
+		return .Ok(.(Value.Int(data[next] as I64), next + 1))
+	}
+	if b == 0xCDu8 {
+		if next + 2 > data.Len() { return .Err("msgpack: truncated uint16") }
+		return .Ok(.(Value.Int(ReadBeU16(data, next) as I64), next + 2))
+	}
+	if b == 0xCEu8 {
+		if next + 4 > data.Len() { return .Err("msgpack: truncated uint32") }
+		return .Ok(.(Value.Int(ReadBeU32(data, next) as I64), next + 4))
+	}
+	if b == 0xCFu8 {
+		if next + 8 > data.Len() { return .Err("msgpack: truncated uint64") }
+		let u = ReadBeU64(data, next)
+		if u <= MAX_I64_AS_U64 { return .Ok(.(Value.Int(u as I64), next + 8)) }
+		return .Ok(.(Value.Uint(u), next + 8))
+	}
+
+	// int 8 / 16 / 32 / 64
+	if b == 0xD0u8 {
+		if next >= data.Len() { return .Err("msgpack: truncated int8") }
+		let raw = data[next] as I64
+		let signed = if raw >= 128 { raw - 256 } else { raw }
+		return .Ok(.(Value.Int(signed), next + 1))
+	}
+	if b == 0xD1u8 {
+		if next + 2 > data.Len() { return .Err("msgpack: truncated int16") }
+		let raw = ReadBeU16(data, next) as I64
+		let signed = if raw >= 32768 { raw - 65536 } else { raw }
+		return .Ok(.(Value.Int(signed), next + 2))
+	}
+	if b == 0xD2u8 {
+		if next + 4 > data.Len() { return .Err("msgpack: truncated int32") }
+		let raw = ReadBeU32(data, next) as I64
+		let signed = if raw >= 2147483648 { raw - 4294967296 } else { raw }
+		return .Ok(.(Value.Int(signed), next + 4))
+	}
+	if b == 0xD3u8 {
+		if next + 8 > data.Len() { return .Err("msgpack: truncated int64") }
+		let raw = ReadBeU64(data, next)
+		return .Ok(.(Value.Int(raw as I64), next + 8))
+	}
+
+	// fixext 1 / 2 / 4 / 8 / 16
+	if b == 0xD4u8 { return DecodeMsgpackExt(data, next, 1) }
+	if b == 0xD5u8 { return DecodeMsgpackExt(data, next, 2) }
+	if b == 0xD6u8 { return DecodeMsgpackExt(data, next, 4) }
+	if b == 0xD7u8 { return DecodeMsgpackExt(data, next, 8) }
+	if b == 0xD8u8 { return DecodeMsgpackExt(data, next, 16) }
+
+	// str 8 / 16 / 32
+	if b == 0xD9u8 {
+		if next >= data.Len() { return .Err("msgpack: truncated str8 header") }
+		return DecodeMsgpackStr(data, next + 1, data[next] as I64)
+	}
+	if b == 0xDAu8 {
+		if next + 2 > data.Len() { return .Err("msgpack: truncated str16 header") }
+		return DecodeMsgpackStr(data, next + 2, ReadBeU16(data, next) as I64)
+	}
+	if b == 0xDBu8 {
+		if next + 4 > data.Len() { return .Err("msgpack: truncated str32 header") }
+		return DecodeMsgpackStr(data, next + 4, ReadBeU32(data, next) as I64)
+	}
+
+	// array 16 / 32
+	if b == 0xDCu8 {
+		if next + 2 > data.Len() { return .Err("msgpack: truncated array16 header") }
+		return DecodeMsgpackArray(data, next + 2, ReadBeU16(data, next) as I64, depth)
+	}
+	if b == 0xDDu8 {
+		if next + 4 > data.Len() { return .Err("msgpack: truncated array32 header") }
+		return DecodeMsgpackArray(data, next + 4, ReadBeU32(data, next) as I64, depth)
+	}
+
+	// map 16 / 32
+	if b == 0xDEu8 {
+		if next + 2 > data.Len() { return .Err("msgpack: truncated map16 header") }
+		return DecodeMsgpackMap(data, next + 2, ReadBeU16(data, next) as I64, depth)
+	}
+	if b == 0xDFu8 {
+		if next + 4 > data.Len() { return .Err("msgpack: truncated map32 header") }
+		return DecodeMsgpackMap(data, next + 4, ReadBeU32(data, next) as I64, depth)
+	}
+
+	.Err("msgpack: unknown format byte")
+}
+
+/// Decodes a single MessagePack value starting at `offset`, returning `.(value, nextOffset)` for streaming multi-message buffers.
+pub fun DecodeAt(data: List[U8], offset: I64) -> struct(Value, I64) ! String {
+	DecodeMsgpackAtDepth(data, offset, 0)
+}
+
+/// Decodes a single MessagePack value consuming all of `data`, rejecting truncated payloads and trailing bytes.
+pub fun Decode(data: List[U8]) -> Value ! String {
+	let res = try DecodeMsgpackAtDepth(data, 0, 0)
+	if res.1 != data.Len() {
+		return .Err("msgpack: trailing bytes after top-level value")
+	}
+	.Ok(res.0)
+}
+
+// ============================================================================
+// RFC 8949 CBOR Encoder & Decoder
+// ============================================================================
+
+fun WriteCborHeader(out: List[U8], major: U8, val: U64) {
+	let prefix = major << 5u8
+	if val <= 23u64 {
+		out.Push(prefix | val as U8)
+	} else if val <= 0xFFu64 {
+		out.Push(prefix | 24u8)
+		out.Push(val as U8)
+	} else if val <= 0xFFFFu64 {
+		out.Push(prefix | 25u8)
+		WriteBeU16(out, val as U16)
+	} else if val <= MAX_U32_AS_U64 {
+		out.Push(prefix | 26u8)
+		WriteBeU32(out, val as U32)
+	} else {
+		out.Push(prefix | 27u8)
+		WriteBeU64(out, val)
+	}
+}
+
+fun EncodeCborFloatPreferred(out: List[U8], f: F64) {
+	let bits64 = F64ToBits(f)
+	if let .Some(h16) = TryF64BitsToF16Exact(bits64) {
+		out.Push(0xF9u8)
+		WriteBeU16(out, h16)
+		return
+	}
+	if let .Some(b32) = TryF64BitsToF32Exact(bits64) {
+		out.Push(0xFAu8)
+		WriteBeU32(out, b32)
+		return
+	}
+	out.Push(0xFBu8)
+	WriteBeU64(out, bits64)
+}
+
+fun EncodeCborInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err("cbor: maximum nesting depth exceeded")
+	}
+	match v {
+		.Nil => out.Push(0xF6u8)
+		.Bool(b) => out.Push(if b { 0xF5u8 } else { 0xF4u8 })
+		.Uint(u) => WriteCborHeader(out, 0u8, u)
+		.Int(n) => {
+			if n >= 0 {
+				WriteCborHeader(out, 0u8, n as U64)
+			} else {
+				// RFC 8949 Major Type 1: value = -1 - arg => arg = (-1 - n) = ~(n as U64)
+				let arg = n as U64 ^ 0xFFFFFFFFFFFFFFFFu64
+				WriteCborHeader(out, 1u8, arg)
+			}
+		}
+		.Bin(bytes) => {
+			WriteCborHeader(out, 2u8, bytes.Len() as U64)
+			for b in bytes {
+				out.Push(b)
+			}
+		}
+		.Str(s) => {
+			let n = s.Len()
+			WriteCborHeader(out, 3u8, n as U64)
+			var i: I64 = 0
+			for i < n {
+				out.Push(s.ByteAt(i))
+				i += 1
+			}
+		}
+		.Array(items) => {
+			WriteCborHeader(out, 4u8, items.Len() as U64)
+			for item in items {
+				_ = try EncodeCborInto(out, item, depth + 1)
+			}
+		}
+		.Map(entries) => {
+			WriteCborHeader(out, 5u8, entries.Len() as U64)
+			for pair in entries {
+				_ = try EncodeCborInto(out, pair.0, depth + 1)
+				_ = try EncodeCborInto(out, pair.1, depth + 1)
+			}
+		}
+		.Tag(tag, inner) => {
+			WriteCborHeader(out, 6u8, tag)
+			_ = try EncodeCborInto(out, *inner, depth + 1)
+		}
+		.Float(f) => EncodeCborFloatPreferred(out, f)
+		.Simple(sv) => {
+			if sv <= 19u8 {
+				out.Push(0xE0u8 | sv)
+			} else if sv == 20u8 {
+				out.Push(0xF4u8)
+			} else if sv == 21u8 {
+				out.Push(0xF5u8)
+			} else if sv == 22u8 {
+				out.Push(0xF6u8)
+			} else if sv == 23u8 {
+				out.Push(0xF7u8)
+			} else if sv < 32u8 {
+				return .Err("cbor: simple values 24..31 are reserved by RFC 8949")
+			} else {
+				out.Push(0xF8u8)
+				out.Push(sv)
+			}
+		}
+		.Ext(_, _) => {
+			return .Err("cbor: MessagePack Ext cannot be encoded directly as CBOR; use Value.Tag instead")
+		}
+	}
+	.Ok(true)
+}
+
+/// Serializes `v` into RFC 8949 CBOR using preferred shortest integer and IEEE-754 float widths.
+pub fun EncodeCbor(v: Value) -> List[U8] ! String {
+	var out: List[U8] = []
+	_ = try EncodeCborInto(out, v, 0)
+	.Ok(out)
+}
+
+fun ReadCborArg(data: List[U8], ai: U8, posAfterIb: I64) -> struct(U64, I64) ! String {
+	if ai <= 23u8 { return .Ok(.(ai as U64, posAfterIb)) }
+	if ai == 24u8 {
+		if posAfterIb >= data.Len() { return .Err("cbor: truncated 1-byte argument") }
+		return .Ok(.(data[posAfterIb] as U64, posAfterIb + 1))
+	}
+	if ai == 25u8 {
+		if posAfterIb + 2 > data.Len() {
+			return .Err("cbor: truncated 2-byte argument")
+		}
+		return .Ok(.(ReadBeU16(data, posAfterIb) as U64, posAfterIb + 2))
+	}
+	if ai == 26u8 {
+		if posAfterIb + 4 > data.Len() {
+			return .Err("cbor: truncated 4-byte argument")
+		}
+		return .Ok(.(ReadBeU32(data, posAfterIb) as U64, posAfterIb + 4))
+	}
+	if ai == 27u8 {
+		if posAfterIb + 8 > data.Len() {
+			return .Err("cbor: truncated 8-byte argument")
+		}
+		return .Ok(.(ReadBeU64(data, posAfterIb), posAfterIb + 8))
+	}
+	if ai >= 28u8 && ai <= 30u8 {
+		return .Err("cbor: reserved additional information (28..30)")
+	}
+	.Err("cbor: invalid indefinite length indicator")
+}
+
+fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, I64) ! String {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err("cbor: maximum nesting depth exceeded")
+	}
+	if offset < 0 { return .Err("cbor: negative decode offset") }
+	if offset >= data.Len() { return .Err("cbor: unexpected end of input") }
+
+	let ib = data[offset]
+	let major = ib >> 5u8 & 0x07u8
+	let ai = ib & 0x1Fu8
+	let next = offset + 1
+
+	// Major type 0: unsigned integer
+	if major == 0u8 {
+		let arg = try ReadCborArg(data, ai, next)
+		if arg.0 <= MAX_I64_AS_U64 { return .Ok(.(Value.Int(arg.0 as I64), arg.1)) }
+		return .Ok(.(Value.Uint(arg.0), arg.1))
+	}
+
+	// Major type 1: negative integer (-1 - n)
+	if major == 1u8 {
+		let arg = try ReadCborArg(data, ai, next)
+		if arg.0 > MAX_I64_AS_U64 {
+			return .Err("cbor: negative integer overflows I64")
+		}
+		let negBits = arg.0 ^ 0xFFFFFFFFFFFFFFFFu64
+		return .Ok(.(Value.Int(negBits as I64), arg.1))
+	}
+
+	// Major type 2: byte string (definite or indefinite 0x5f ... 0xff)
+	if major == 2u8 {
+		if ai == 31u8 {
+			let acc: List[U8] = []
+			var pos = next
+			for true {
+				if pos >= data.Len() {
+					return .Err("cbor: unterminated indefinite byte string")
+				}
+				if data[pos] == 0xFFu8 {
+					pos += 1
+					break
+				}
+				let chunkIb = data[pos]
+				let chunkMajor = chunkIb >> 5u8 & 0x07u8
+				let chunkAi = chunkIb & 0x1Fu8
+				if chunkMajor != 2u8 || chunkAi == 31u8 {
+					return .Err("cbor: indefinite byte string chunk must be definite-length byte string")
+				}
+				let chunkArg = try ReadCborArg(data, chunkAi, pos + 1)
+				let rem = (data.Len() - chunkArg.1) as U64
+				if chunkArg.0 > rem {
+					return .Err("cbor: truncated indefinite byte string chunk")
+				}
+				let chunkLen = chunkArg.0 as I64
+				var k: I64 = 0
+				for k < chunkLen {
+					acc.Push(data[chunkArg.1 + k])
+					k += 1
+				}
+				pos = chunkArg.1 + chunkLen
+			}
+			return .Ok(.(Value.Bin(acc), pos))
+		}
+		let arg = try ReadCborArg(data, ai, next)
+		let rem = (data.Len() - arg.1) as U64
+		if arg.0 > rem { return .Err("cbor: truncated byte string") }
+		let endPos = arg.1 + arg.0 as I64
+		return .Ok(.(Value.Bin(SliceBytes(data, arg.1, endPos)), endPos))
+	}
+
+	// Major type 3: UTF-8 text string (definite or indefinite 0x7f ... 0xff)
+	if major == 3u8 {
+		if ai == 31u8 {
+			var sb = StringBuilder.New()
+			var pos = next
+			for true {
+				if pos >= data.Len() {
+					return .Err("cbor: unterminated indefinite text string")
+				}
+				if data[pos] == 0xFFu8 {
+					pos += 1
+					break
+				}
+				let chunkIb = data[pos]
+				let chunkMajor = chunkIb >> 5u8 & 0x07u8
+				let chunkAi = chunkIb & 0x1Fu8
+				if chunkMajor != 3u8 || chunkAi == 31u8 {
+					return .Err("cbor: indefinite text string chunk must be definite-length text string")
+				}
+				let chunkArg = try ReadCborArg(data, chunkAi, pos + 1)
+				let rem = (data.Len() - chunkArg.1) as U64
+				if chunkArg.0 > rem {
+					return .Err("cbor: truncated indefinite text string chunk")
+				}
+				let chunkEnd = chunkArg.1 + chunkArg.0 as I64
+				if !IsValidUtf8Slice(data, chunkArg.1, chunkEnd) {
+					return .Err("cbor: invalid UTF-8 in indefinite text string chunk")
+				}
+				var k = chunkArg.1
+				for k < chunkEnd {
+					sb.AppendByte(data[k])
+					k += 1
+				}
+				pos = chunkEnd
+			}
+			return .Ok(.(Value.Str(sb.Build()), pos))
+		}
+		let arg = try ReadCborArg(data, ai, next)
+		let rem = (data.Len() - arg.1) as U64
+		if arg.0 > rem { return .Err("cbor: truncated text string") }
+		let endPos = arg.1 + arg.0 as I64
+		if !IsValidUtf8Slice(data, arg.1, endPos) {
+			return .Err("cbor: invalid UTF-8 in text string")
+		}
+		return .Ok(.(Value.Str(SliceBytesToString(data, arg.1, endPos)), endPos))
+	}
+
+	// Major type 4: array (definite or indefinite 0x9f ... 0xff)
+	if major == 4u8 {
+		let items: List[Value] = []
+		if ai == 31u8 {
+			var pos = next
+			for true {
+				if pos >= data.Len() { return .Err("cbor: unterminated indefinite array") }
+				if data[pos] == 0xFFu8 {
+					pos += 1
+					break
+				}
+				let elem = try DecodeCborAtDepth(data, pos, depth + 1)
+				items.Push(elem.0)
+				pos = elem.1
+			}
+			return .Ok(.(Value.Array(items), pos))
+		}
+		let arg = try ReadCborArg(data, ai, next)
+		let rem = (data.Len() - arg.1) as U64
+		if arg.0 > rem { return .Err("cbor: truncated array payload") }
+		let count = arg.0 as I64
+		var pos = arg.1
+		var i: I64 = 0
+		for i < count {
+			let elem = try DecodeCborAtDepth(data, pos, depth + 1)
+			items.Push(elem.0)
+			pos = elem.1
+			i += 1
+		}
+		return .Ok(.(Value.Array(items), pos))
+	}
+
+	// Major type 5: map (definite or indefinite 0xbf ... 0xff)
+	if major == 5u8 {
+		let entries: List[struct(Value, Value)] = []
+		if ai == 31u8 {
+			var pos = next
+			for true {
+				if pos >= data.Len() { return .Err("cbor: unterminated indefinite map") }
+				if data[pos] == 0xFFu8 {
+					pos += 1
+					break
+				}
+				let k = try DecodeCborAtDepth(data, pos, depth + 1)
+				if k.1 >= data.Len() { return .Err("cbor: truncated indefinite map value") }
+				if data[k.1] == 0xFFu8 {
+					return .Err("cbor: odd item count before break in indefinite map")
+				}
+				let v = try DecodeCborAtDepth(data, k.1, depth + 1)
+				entries.Push(.(k.0, v.0))
+				pos = v.1
+			}
+			return .Ok(.(Value.Map(entries), pos))
+		}
+		let arg = try ReadCborArg(data, ai, next)
+		let maxPairs = ((data.Len() - arg.1) / 2) as U64
+		if arg.0 > maxPairs { return .Err("cbor: truncated map payload") }
+		let count = arg.0 as I64
+		var pos = arg.1
+		var i: I64 = 0
+		for i < count {
+			let k = try DecodeCborAtDepth(data, pos, depth + 1)
+			let v = try DecodeCborAtDepth(data, k.1, depth + 1)
+			entries.Push(.(k.0, v.0))
+			pos = v.1
+			i += 1
+		}
+		return .Ok(.(Value.Map(entries), pos))
+	}
+
+	// Major type 6: semantic tag
+	if major == 6u8 {
+		let arg = try ReadCborArg(data, ai, next)
+		let inner = try DecodeCborAtDepth(data, arg.1, depth + 1)
+		return .Ok(.(Value.Tag(arg.0, box inner.0), inner.1))
+	}
+
+	// Major type 7: simple values and IEEE-754 floats
+	if ai <= 19u8 { return .Ok(.(Value.Simple(ai), next)) }
+	if ai == 20u8 { return .Ok(.(Value.Bool(false), next)) }
+	if ai == 21u8 { return .Ok(.(Value.Bool(true), next)) }
+	if ai == 22u8 { return .Ok(.(Value.Nil, next)) }
+	if ai == 23u8 { return .Ok(.(Value.Simple(23u8), next)) }
+	if ai == 24u8 {
+		if next >= data.Len() { return .Err("cbor: truncated 1-byte simple value") }
+		let sv = data[next]
+		if sv < 32u8 { return .Err("cbor: malformed two-byte simple value (< 32)") }
+		return .Ok(.(Value.Simple(sv), next + 1))
+	}
+	if ai == 25u8 {
+		if next + 2 > data.Len() { return .Err("cbor: truncated float16") }
+		let h16 = ReadBeU16(data, next)
+		return .Ok(.(Value.Float(DecodeFloat16Bits(h16)), next + 2))
+	}
+	if ai == 26u8 {
+		if next + 4 > data.Len() { return .Err("cbor: truncated float32") }
+		let b32 = ReadBeU32(data, next)
+		return .Ok(.(Value.Float(DecodeFloat32Bits(b32)), next + 4))
+	}
+	if ai == 27u8 {
+		if next + 8 > data.Len() { return .Err("cbor: truncated float64") }
+		let b64 = ReadBeU64(data, next)
+		return .Ok(.(Value.Float(F64FromBits(b64)), next + 8))
+	}
+	if ai >= 28u8 && ai <= 30u8 {
+		return .Err("cbor: reserved major type 7 additional info (28..30)")
+	}
+	.Err("cbor: unexpected break stop code 0xff")
+}
+
+/// Decodes a single RFC 8949 CBOR data item starting at `offset`, returning `.(value, nextOffset)`.
+pub fun DecodeCborAt(data: List[U8], offset: I64) -> struct(Value, I64) ! String {
+	DecodeCborAtDepth(data, offset, 0)
+}
+
+/// Decodes a single RFC 8949 CBOR data item consuming all of `data`, rejecting truncated payloads and trailing bytes.
+pub fun DecodeCbor(data: List[U8]) -> Value ! String {
+	let res = try DecodeCborAtDepth(data, 0, 0)
+	if res.1 != data.Len() {
+		return .Err("cbor: trailing bytes after top-level data item")
+	}
+	.Ok(res.0)
+}
+
+// ============================================================================
+// `std.json` Value Bridge & Full RFC 8259 JSON Text Bridge
+// ============================================================================
+
+/// Converts a `std.json.JsonValue` tree into a `msgpack.Value`.
+pub fun FromJsonValue(j: json.JsonValue) -> Value {
+	match j {
+		.Null => Value.Nil
+		.Bool(b) => Value.Bool(b)
+		.Int(n) => Value.Int(n)
+		.Str(s) => Value.Str(s)
+		.Arr(items) => {
+			let out: List[Value] = []
+			for item in items {
+				out.Push(FromJsonValue(*item))
+			}
+			Value.Array(out)
+		}
+		.Obj(entries) => {
+			let out: List[struct(Value, Value)] = []
+			for e in entries {
+				out.Push(.(Value.Str(e.key), FromJsonValue(*e.val)))
+			}
+			Value.Map(out)
+		}
+	}
+}
+
+/// Converts a `msgpack.Value` into a `std.json.JsonValue`, returning an error on types incompatible with `std.json.JsonValue`
+/// (such as non-string map keys, non-finite or fractional floats, `Uint > I64_MAX`, or raw binary/ext payloads).
+pub fun ToJsonValue(v: Value) -> json.JsonValue ! String {
+	match v {
+		.Nil => .Ok(json.JsonValue.Null)
+		.Simple(sv) => {
+			if sv == 23u8 {
+				.Ok(json.JsonValue.Null)
+			} else {
+				.Err("msgpack: unassigned CBOR Simple value cannot convert to std.json.JsonValue")
+			}
+		}
+		.Bool(b) => .Ok(json.JsonValue.Bool(b))
+		.Int(n) => .Ok(json.JsonValue.Int(n))
+		.Uint(u) => {
+			if u <= MAX_I64_AS_U64 {
+				.Ok(json.JsonValue.Int(u as I64))
+			} else {
+				.Err("msgpack: Uint exceeds I64 range of std.json.JsonValue")
+			}
+		}
+		.Float(f) => {
+			let bits = F64ToBits(f)
+			if IsNanBits64(bits) || IsInfiniteBits64(bits) {
+				return .Err("msgpack: non-finite Float cannot convert to JSON")
+			}
+			if f >= -9223372036854775808.0 && f < 9223372036854775808.0 {
+				let asI = f as I64
+				if asI as F64 == f { return .Ok(json.JsonValue.Int(asI)) }
+			}
+			.Err("msgpack: fractional Float cannot be represented in std.json.JsonValue; use ToJson / MsgpackToJson")
+		}
+		.Str(s) => .Ok(json.JsonValue.Str(s))
+		.Array(items) => {
+			let out: List[^json.JsonValue] = []
+			for item in items {
+				let jv = try ToJsonValue(item)
+				out.Push(box jv)
+			}
+			.Ok(json.JsonValue.Arr(out))
+		}
+		.Map(entries) => {
+			let out: List[json.JsonEntry] = []
+			for pair in entries {
+				let keyStr = match pair.0.UnwrapTags() {
+					.Str(k) => k
+					_ => return .Err("msgpack: JSON object keys must be strings")
+				}
+				let jv = try ToJsonValue(pair.1)
+				out.Push(json.JsonEntry{ key: keyStr; val: box jv })
+			}
+			.Ok(json.JsonValue.Obj(out))
+		}
+		.Tag(_, inner) => ToJsonValue(*inner)
+		.Bin(_) => .Err("msgpack: binary payload cannot convert directly to std.json.JsonValue")
+		.Ext(_, _) => .Err("msgpack: extension payload cannot convert directly to std.json.JsonValue")
+	}
+}
+
+fun AppendEscapedJsonString(sb: StringBuilder, s: String) {
+	let hex = "0123456789abcdef"
+	sb.AppendByte(b'"')
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b == b'"' {
+			sb.Append("\\\"")
+		} else if b == b'\\' {
+			sb.Append("\\\\")
+		} else if b == 0x08u8 {
+			sb.Append("\\b")
+		} else if b == 0x0Cu8 {
+			sb.Append("\\f")
+		} else if b == b'\n' {
+			sb.Append("\\n")
+		} else if b == b'\r' {
+			sb.Append("\\r")
+		} else if b == b'\t' {
+			sb.Append("\\t")
+		} else if b < 0x20u8 {
+			let v = b as I64
+			sb.Append("\\u00")
+			sb.AppendByte(hex.ByteAt(v >> 4 & 15))
+			sb.AppendByte(hex.ByteAt(v & 15))
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.AppendByte(b'"')
+}
+
+fun WriteJsonTextInto(sb: StringBuilder, v: Value, depth: I64) -> Bool ! String {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err("msgpack: maximum nesting depth exceeded")
+	}
+	match v {
+		.Nil => sb.Append("null")
+		.Simple(sv) => {
+			if sv == 23u8 {
+				sb.Append("null")
+			} else {
+				return .Err("msgpack: unassigned CBOR Simple value cannot be serialized to JSON")
+			}
+		}
+		.Bool(b) => sb.Append(if b { "true" } else { "false" })
+		.Int(n) => sb.AppendI64(n)
+		.Uint(u) => sb.AppendU64(u)
+		.Float(f) => {
+			let bits = F64ToBits(f)
+			if IsNanBits64(bits) || IsInfiniteBits64(bits) {
+				return .Err("msgpack: non-finite Float (NaN/Infinity) is not valid RFC 8259 JSON")
+			}
+			if f == 0.0 {
+				if bits >> 63u64 != 0u64 {
+					sb.Append("-0.0")
+				} else {
+					sb.Append("0.0")
+				}
+			} else {
+				let fsb = StringBuilder.New()
+				fsb.AppendF64(f)
+				let raw = fsb.Build()
+				sb.Append(raw)
+				if !raw.Contains(".") && !raw.Contains("e") && !raw.Contains("E") {
+					sb.Append(".0")
+				}
+			}
+		}
+		.Str(s) => AppendEscapedJsonString(sb, s)
+		.Array(items) => {
+			sb.AppendByte(b'[')
+			var i: I64 = 0
+			for i < items.Len() {
+				if i > 0 {
+					sb.AppendByte(b',')
+				}
+				_ = try WriteJsonTextInto(sb, items[i], depth + 1)
+				i += 1
+			}
+			sb.AppendByte(b']')
+		}
+		.Map(entries) => {
+			sb.AppendByte(b'{')
+			var i: I64 = 0
+			for i < entries.Len() {
+				if i > 0 {
+					sb.AppendByte(b',')
+				}
+				let keyStr = match entries[i].0.UnwrapTags() {
+					.Str(k) => k
+					_ => return .Err("msgpack: JSON object keys must be strings")
+				}
+				AppendEscapedJsonString(sb, keyStr)
+				sb.AppendByte(b':')
+				_ = try WriteJsonTextInto(sb, entries[i].1, depth + 1)
+				i += 1
+			}
+			sb.AppendByte(b'}')
+		}
+		.Tag(_, inner) => {
+			_ = try WriteJsonTextInto(sb, *inner, depth + 1)
+		}
+		.Bin(_) => return .Err("msgpack: binary payload cannot be serialized directly to JSON")
+		.Ext(_, _) => return .Err("msgpack: extension payload cannot be serialized directly to JSON")
+	}
+	.Ok(true)
+}
+
+/// Serializes `v` into compact RFC 8259 JSON text (supporting `Float` and full `U64` range).
+pub fun ToJson(v: Value) -> String ! String {
+	var sb = StringBuilder.New()
+	_ = try WriteJsonTextInto(sb, v, 0)
+	.Ok(sb.Build())
+}
+
+struct StrictJsonReader {
+	src: String
+	pos: I64
+}
+
+fun AppendUtf8Codepoint(sb: StringBuilder, cp: U32) -> Bool {
+	if cp <= 0x7Fu32 {
+		sb.AppendByte(cp as U8)
+		return true
+	}
+	if cp <= 0x7FFu32 {
+		sb.AppendByte((0xC0u32 | cp >> 6u32) as U8)
+		sb.AppendByte((0x80u32 | cp & 0x3Fu32) as U8)
+		return true
+	}
+	if cp >= 0xD800u32 && cp <= 0xDFFFu32 { return false }
+	if cp <= 0xFFFFu32 {
+		sb.AppendByte((0xE0u32 | cp >> 12u32) as U8)
+		sb.AppendByte((0x80u32 | cp >> 6u32 & 0x3Fu32) as U8)
+		sb.AppendByte((0x80u32 | cp & 0x3Fu32) as U8)
+		return true
+	}
+	if cp <= 0x10FFFFu32 {
+		sb.AppendByte((0xF0u32 | cp >> 18u32) as U8)
+		sb.AppendByte((0x80u32 | cp >> 12u32 & 0x3Fu32) as U8)
+		sb.AppendByte((0x80u32 | cp >> 6u32 & 0x3Fu32) as U8)
+		sb.AppendByte((0x80u32 | cp & 0x3Fu32) as U8)
+		return true
+	}
+	false
+}
+
+fun Pow10F64(exp: I64) -> F64 {
+	if exp == 0 { return 1.0 }
+	var e = if exp < 0 { 0 - exp } else { exp }
+	var acc = 1.0
+	var base = 10.0
+	for e > 0 {
+		if e & 1 != 0 {
+			acc *= base
+		}
+		e = e >> 1
+		if e > 0 {
+			base *= base
+		}
+	}
+	if exp < 0 {
+		1.0 / acc
+	} else {
+		acc
+	}
+}
+
+def StrictJsonReader {
+	fun SkipWs(var self) {
+		for self.pos < self.src.Len() {
+			let b = self.src.ByteAt(self.pos)
+			if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+				self.pos += 1
+			} else {
+				break
+			}
+		}
+	}
+
+	fun ReadHex4(var self) -> U32 ! String {
+		if self.pos + 4 > self.src.Len() {
+			return .Err("json: truncated \\uXXXX escape")
+		}
+		var acc: U32 = 0u32
+		var i: I64 = 0
+		for i < 4 {
+			let d = HexDigitVal(self.src.ByteAt(self.pos + i))
+			if d < 0 { return .Err("json: invalid hex digit in \\uXXXX escape") }
+			acc = acc << 4u32 | d as U32
+			i += 1
+		}
+		self.pos += 4
+		.Ok(acc)
+	}
+
+	fun ParseStringRaw(var self) -> String ! String {
+		if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b'"' {
+			return .Err("json: expected '\"'")
+		}
+		self.pos += 1
+		var sb = StringBuilder.New()
+		for self.pos < self.src.Len() {
+			let b = self.src.ByteAt(self.pos)
+			if b == b'"' {
+				self.pos += 1
+				let built = sb.Build()
+				if !IsValidUtf8(built) { return .Err("json: invalid UTF-8 in string") }
+				return .Ok(built)
+			}
+			if b < 0x20u8 { return .Err("json: unescaped control character in string") }
+			if b == b'\\' {
+				self.pos += 1
+				if self.pos >= self.src.Len() { return .Err("json: truncated escape sequence") }
+				let esc = self.src.ByteAt(self.pos)
+				self.pos += 1
+				if esc == b'"' {
+					sb.AppendByte(b'"')
+				} else if esc == b'\\' {
+					sb.AppendByte(b'\\')
+				} else if esc == b'/' {
+					sb.AppendByte(b'/')
+				} else if esc == b'b' {
+					sb.AppendByte(0x08u8)
+				} else if esc == b'f' {
+					sb.AppendByte(0x0Cu8)
+				} else if esc == b'n' {
+					sb.AppendByte(b'\n')
+				} else if esc == b'r' {
+					sb.AppendByte(b'\r')
+				} else if esc == b't' {
+					sb.AppendByte(b'\t')
+				} else if esc == b'u' {
+					let u1 = try self.ReadHex4()
+					if u1 >= 0xD800u32 && u1 <= 0xDBFFu32 {
+						if self.pos + 2 > self.src.Len() || self.src.ByteAt(self.pos) != b'\\' || self.src.ByteAt(self.pos + 1) != b'u' {
+							return .Err("json: unpaired high UTF-16 surrogate")
+						}
+						self.pos += 2
+						let u2 = try self.ReadHex4()
+						if u2 < 0xDC00u32 || u2 > 0xDFFFu32 {
+							return .Err("json: invalid low UTF-16 surrogate")
+						}
+						let cp = 0x10000u32 + (u1 - 0xD800u32 << 10u32 | u2 - 0xDC00u32)
+						_ = AppendUtf8Codepoint(sb, cp)
+					} else if u1 >= 0xDC00u32 && u1 <= 0xDFFFu32 {
+						return .Err("json: unexpected lone low UTF-16 surrogate")
+					} else {
+						_ = AppendUtf8Codepoint(sb, u1)
+					}
+				} else {
+					return .Err("json: unknown escape character")
+				}
+			} else {
+				sb.AppendByte(b)
+				self.pos += 1
+			}
+		}
+		.Err("json: unterminated string literal")
+	}
+
+	fun ParseNumber(var self) -> Value ! String {
+		let start = self.pos
+		var neg = false
+		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'-' {
+			neg = true
+			self.pos += 1
+		}
+		if self.pos >= self.src.Len() { return .Err("json: invalid number") }
+
+		let first = self.src.ByteAt(self.pos)
+		if first == b'0' {
+			self.pos += 1
+			if self.pos < self.src.Len() {
+				let afterZero = self.src.ByteAt(self.pos)
+				if afterZero >= b'0' && afterZero <= b'9' {
+					return .Err("json: leading zeros are not permitted")
+				}
+			}
+		} else if first >= b'1' && first <= b'9' {
+			for self.pos < self.src.Len() {
+				let d = self.src.ByteAt(self.pos)
+				if d >= b'0' && d <= b'9' {
+					self.pos += 1
+				} else {
+					break
+				}
+			}
+		} else {
+			return .Err("json: invalid number")
+		}
+
+		var isFloat = false
+		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'.' {
+			isFloat = true
+			self.pos += 1
+			let fracStart = self.pos
+			for self.pos < self.src.Len() {
+				let d = self.src.ByteAt(self.pos)
+				if d >= b'0' && d <= b'9' {
+					self.pos += 1
+				} else {
+					break
+				}
+			}
+			if self.pos == fracStart {
+				return .Err("json: expected digit after decimal point")
+			}
+		}
+
+		if self.pos < self.src.Len() {
+			let eb = self.src.ByteAt(self.pos)
+			if eb == b'e' || eb == b'E' {
+				isFloat = true
+				self.pos += 1
+				if self.pos < self.src.Len() {
+					let sbSign = self.src.ByteAt(self.pos)
+					if sbSign == b'+' || sbSign == b'-' {
+						self.pos += 1
+					}
+				}
+				let expStart = self.pos
+				for self.pos < self.src.Len() {
+					let d = self.src.ByteAt(self.pos)
+					if d >= b'0' && d <= b'9' {
+						self.pos += 1
+					} else {
+						break
+					}
+				}
+				if self.pos == expStart { return .Err("json: expected exponent digits") }
+			}
+		}
+
+		let end = self.pos
+		if !isFloat {
+			var idx = if neg { start + 1 } else { start }
+			var mag: U64 = 0u64
+			var overflow = false
+			for idx < end {
+				let digit = (self.src.ByteAt(idx) - b'0') as U64
+				if mag > (0xFFFFFFFFFFFFFFFFu64 - digit) / 10u64 {
+					overflow = true
+					break
+				}
+				mag = mag * 10u64 + digit
+				idx += 1
+			}
+			if !overflow {
+				if !neg {
+					if mag <= MAX_I64_AS_U64 { return .Ok(Value.Int(mag as I64)) }
+					return .Ok(Value.Uint(mag))
+				}
+				if mag == 0u64 { return .Ok(Value.Int(0)) }
+				if mag <= MAX_I64_AS_U64 { return .Ok(Value.Int(0 - mag as I64)) }
+				if mag == MIN_I64_AS_U64 { return .Ok(Value.Int(MIN_I64_AS_U64 as I64)) }
+			}
+		}
+
+		// Parse floating-point value from validated slice [start..end]
+		var idx = if neg { start + 1 } else { start }
+		var sig: U64 = 0u64
+		var sigDigits: I64 = 0
+		var decExp: I64 = 0
+		var inFrac = false
+
+		for idx < end {
+			let c = self.src.ByteAt(idx)
+			if c == b'.' {
+				inFrac = true
+				idx += 1
+				continue
+			}
+			if c == b'e' || c == b'E' {
+				idx += 1
+				break
+			}
+			let d = (c - b'0') as U64
+			if sigDigits < 19 {
+				if sig != 0u64 || d != 0u64 {
+					sig = sig * 10u64 + d
+					sigDigits += 1
+				}
+				if inFrac {
+					decExp -= 1
+				}
+			} else if !inFrac {
+				decExp += 1
+			}
+			idx += 1
+		}
+
+		if idx < end {
+			var expNeg = false
+			let signC = self.src.ByteAt(idx)
+			if signC == b'-' {
+				expNeg = true
+				idx += 1
+			} else if signC == b'+' {
+				idx += 1
+			}
+			var parsedExp: I64 = 0
+			for idx < end {
+				let d = (self.src.ByteAt(idx) - b'0') as I64
+				if parsedExp < 1000000 {
+					parsedExp = parsedExp * 10 + d
+				}
+				idx += 1
+			}
+			if expNeg {
+				decExp -= parsedExp
+			} else {
+				decExp += parsedExp
+			}
+		}
+
+		if sig == 0u64 {
+			if neg { return .Ok(Value.Float(F64FromBits(0x8000000000000000u64))) }
+			return .Ok(Value.Float(0.0))
+		}
+
+		var fVal = sig as F64
+		if decExp > 308 {
+			var rem = decExp
+			for rem > 0 {
+				let step = math.MinI64(rem, 100)
+				fVal *= Pow10F64(step)
+				rem -= step
+			}
+		} else if decExp < -308 {
+			var rem = 0 - decExp
+			for rem > 0 {
+				let step = math.MinI64(rem, 100)
+				fVal /= Pow10F64(step)
+				rem -= step
+			}
+		} else if decExp >= 0 {
+			fVal *= Pow10F64(decExp)
+		} else {
+			fVal /= Pow10F64(0 - decExp)
+		}
+
+		if neg {
+			fVal = 0.0 - fVal
+		}
+		.Ok(Value.Float(fVal))
+	}
+
+	fun ParseValue(var self, depth: I64) -> Value ! String {
+		if depth > MAX_NESTING_DEPTH {
+			return .Err("json: maximum nesting depth exceeded")
+		}
+		self.SkipWs()
+		if self.pos >= self.src.Len() { return .Err("json: unexpected end of input") }
+		let b = self.src.ByteAt(self.pos)
+		if b == b'n' {
+			if self.pos + 4 <= self.src.Len() && self.src.Slice(self.pos, self.pos + 4) == "null" {
+				self.pos += 4
+				return .Ok(Value.Nil)
+			}
+			return .Err("json: invalid literal")
+		}
+		if b == b't' {
+			if self.pos + 4 <= self.src.Len() && self.src.Slice(self.pos, self.pos + 4) == "true" {
+				self.pos += 4
+				return .Ok(Value.Bool(true))
+			}
+			return .Err("json: invalid literal")
+		}
+		if b == b'f' {
+			if self.pos + 5 <= self.src.Len() && self.src.Slice(self.pos, self.pos + 5) == "false" {
+				self.pos += 5
+				return .Ok(Value.Bool(false))
+			}
+			return .Err("json: invalid literal")
+		}
+		if b == b'"' {
+			let s = try self.ParseStringRaw()
+			return .Ok(Value.Str(s))
+		}
+		if b == b'[' {
+			self.pos += 1
+			let items: List[Value] = []
+			self.SkipWs()
+			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b']' {
+				self.pos += 1
+				return .Ok(Value.Array(items))
+			}
+			for true {
+				let elem = try self.ParseValue(depth + 1)
+				items.Push(elem)
+				self.SkipWs()
+				if self.pos >= self.src.Len() { return .Err("json: unterminated array") }
+				let sep = self.src.ByteAt(self.pos)
+				if sep == b',' {
+					self.pos += 1
+				} else if sep == b']' {
+					self.pos += 1
+					break
+				} else {
+					return .Err("json: expected ',' or ']' in array")
+				}
+			}
+			return .Ok(Value.Array(items))
+		}
+		if b == b'{' {
+			self.pos += 1
+			let entries: List[struct(Value, Value)] = []
+			self.SkipWs()
+			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'}' {
+				self.pos += 1
+				return .Ok(Value.Map(entries))
+			}
+			for true {
+				self.SkipWs()
+				let key = try self.ParseStringRaw()
+				self.SkipWs()
+				if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b':' {
+					return .Err("json: expected ':' after object key")
+				}
+				self.pos += 1
+				let val = try self.ParseValue(depth + 1)
+				entries.Push(.(Value.Str(key), val))
+				self.SkipWs()
+				if self.pos >= self.src.Len() { return .Err("json: unterminated object") }
+				let sep = self.src.ByteAt(self.pos)
+				if sep == b',' {
+					self.pos += 1
+				} else if sep == b'}' {
+					self.pos += 1
+					break
+				} else {
+					return .Err("json: expected ',' or '}' in object")
+				}
+			}
+			return .Ok(Value.Map(entries))
+		}
+		if b == b'-' || b >= b'0' && b <= b'9' { return self.ParseNumber() }
+		.Err("json: unexpected character")
+	}
+}
+
+/// Parses an RFC 8259 JSON document string into a `msgpack.Value`.
+pub fun FromJson(jsonText: String) -> Value ! String {
+	var r = StrictJsonReader{ src: jsonText; pos: 0 }
+	let v = try r.ParseValue(0)
+	r.SkipWs()
+	if r.pos != jsonText.Len() {
+		return .Err("json: trailing characters after top-level value")
+	}
+	.Ok(v)
+}
+
+/// Parses RFC 8259 JSON text and encodes it into compact canonical MessagePack bytes.
+pub fun JsonToMsgpack(jsonText: String) -> List[U8] ! String {
+	let v = try FromJson(jsonText)
+	Encode(v)
+}
+
+/// Decodes MessagePack bytes and serializes the resulting value into compact RFC 8259 JSON text.
+pub fun MsgpackToJson(bytes: List[U8]) -> String ! String {
+	let v = try Decode(bytes)
+	ToJson(v)
+}
+
+/// Parses RFC 8259 JSON text and encodes it into RFC 8949 CBOR bytes.
+pub fun JsonToCbor(jsonText: String) -> List[U8] ! String {
+	let v = try FromJson(jsonText)
+	EncodeCbor(v)
+}
+
+/// Decodes RFC 8949 CBOR bytes and serializes the resulting value into compact RFC 8259 JSON text.
+pub fun CborToJson(bytes: List[U8]) -> String ! String {
+	let v = try DecodeCbor(bytes)
+	ToJson(v)
+}
