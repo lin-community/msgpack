@@ -639,6 +639,7 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 			Value.Nil
 		}
 	}
+
 	t.Assert(reparsed.Equals(richValMp), "MsgpackToJson -> FromJson round-trip")
 
 	let cborDirect = match JsonToCbor(richJson) {
