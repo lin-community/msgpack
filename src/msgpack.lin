@@ -375,6 +375,9 @@ fun ReadBeU64(data: List[U8], pos: I64) -> U64 {
 	hi << 32u64 | lo
 }
 
+// NOTE(lin): std List[T] has no reserve/preallocation or bulk-append API
+// (see LIN_ISSUES.md ISSUE-019), so these bulk helper paths append byte-by-byte
+// via Push until std exposes a bulk copy API. Public wire output is unaffected.
 fun AppendBytes(out: List[U8], src: List[U8]) {
 	var i: I64 = 0
 	let n = src.Len()

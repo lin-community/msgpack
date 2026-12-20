@@ -9,6 +9,11 @@ Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with `std.jso
 - **RFC 8949 CBOR Codec (`EncodeCbor`, `DecodeCbor`, `DecodeCborAt`)**: Major types 0..7 including preferred shortest integer and IEEE-754 `float16` (`0xf9`) / `float32` (`0xfa`) / `float64` (`0xfb`) encoding & decoding, semantic tags (major 6), and indefinite-length byte strings, text strings, arrays, and maps (`0x5f`/`0x7f`/`0x9f`/`0xbf` ... `0xff`).
 - **`std.json` & RFC 8259 JSON Bridge**: `ToJsonValue`, `FromJsonValue`, `JsonToMsgpack`, `MsgpackToJson`, `JsonToCbor`, and `CborToJson`.
 
+## Performance Notes
+
+- Canonical MessagePack/CBOR encoders append scalar headers directly and copy `bin`/`str`/`ext` payloads through `AppendBytes`/`AppendStringBytes`; decoders slice results through `SliceBytes`/`SliceBytesToString`. Because current `std.prelude.List[T]` exposes no reserve/preallocation or bulk-append API, these payload helpers copy one byte at a time via `List.Push` (tracked in workspace `LIN_ISSUES.md` `ISSUE-019`).
+- Wire compatibility, strict validation, and boundary behavior are covered by the test suite and `@Bench` benchmarks (`lin bench .`); helpers can switch to bulk copy internally later without changing the public API.
+
 ## Installation
 
 ```toml

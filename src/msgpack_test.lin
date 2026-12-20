@@ -587,7 +587,6 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	t.Assert(vFromCbor.Equals(vFromStd), "JsonValue -> MsgPack -> CBOR structural equality")
 
 	let backToStd = match ToJsonValue(vFromCbor) {
-
 		.Ok(j) => j
 		.Err(e) => {
 			t.Fail("ToJsonValue failed: " + e)
@@ -623,7 +622,6 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	t.Assert(richValCbor.Equals(richValMp), "rich JSON MsgPack <-> CBOR round-trip")
 
 	let jsonOut = match MsgpackToJson(richMp) {
-
 		.Ok(s) => s
 		.Err(e) => {
 			t.Fail("MsgpackToJson failed: " + e)
@@ -632,7 +630,6 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	}
 
 	let reparsed = match FromJson(jsonOut) {
-
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail("FromJson failed: " + e)
@@ -643,7 +640,6 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	t.Assert(reparsed.Equals(richValMp), "MsgpackToJson -> FromJson round-trip")
 
 	let cborDirect = match JsonToCbor(richJson) {
-
 		.Ok(b) => b
 		.Err(e) => {
 			t.Fail(e)
@@ -920,7 +916,6 @@ fun BenchMsgpackAndCbor(b: ^testing.Bench) {
 	}
 
 	b.Run("msgpack_encode", (sb) => {
-
 		sb.SetBytes(mpWire.Len())
 		sb.Iter(() => {
 			match Encode(doc) {
@@ -932,7 +927,6 @@ fun BenchMsgpackAndCbor(b: ^testing.Bench) {
 	})
 
 	b.Run("msgpack_decode", (sb) => {
-
 		sb.SetBytes(mpWire.Len())
 		sb.Iter(() => {
 			match Decode(mpWire) {
@@ -944,7 +938,6 @@ fun BenchMsgpackAndCbor(b: ^testing.Bench) {
 	})
 
 	b.Run("cbor_encode", (sb) => {
-
 		sb.SetBytes(cborWire.Len())
 		sb.Iter(() => {
 			match EncodeCbor(doc) {
@@ -956,11 +949,71 @@ fun BenchMsgpackAndCbor(b: ^testing.Bench) {
 	})
 
 	b.Run("cbor_decode", (sb) => {
-
 		sb.SetBytes(cborWire.Len())
 		sb.Iter(() => {
 			match DecodeCbor(cborWire) {
 
+				.Ok(v) => sb.Keep(v.Len())
+				.Err(_) => {}
+			}
+		})
+	})
+}
+
+@Test
+fun TestBulkAppendPathsLargeBinaryAndString(t: ^testing.Test) {
+	let raw = MakePatternBytes(8192)
+	let text = MakeRepeatedByteString(b'z', 4096)
+	let doc = FromStringMap([.("bin", Value.Bin(raw)), .("str", Value.Str(text)), .("ext", Value.Ext(7, raw))])
+
+	let wire = MustEncode(t, doc)
+	let buf: List[U8] = [0xAAu8, 0xBBu8]
+	match EncodeInto(buf, doc) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e)
+	}
+	t.Equal(buf.Len(), wire.Len() + 2)
+	t.Equal(buf[0], 0xAAu8)
+	t.Equal(buf[1], 0xBBu8)
+
+	// Reconstruct the appended tail without touching the pre-existing prefix.
+	let tail: List[U8] = []
+	var i: I64 = 2
+	for i < buf.Len() {
+		tail.Push(buf[i])
+		i += 1
+	}
+	t.Assert(MustDecode(t, tail).Equals(doc), "EncodeInto large bin/str/ext payload round-trip")
+	t.Assert(MustDecode(t, wire).Equals(doc), "Encode large bin/str/ext payload round-trip")
+
+	// CBOR shares the same bulk append helpers for byte/text strings and tags.
+	let cborDoc = FromStringMap([.("bin", Value.Bin(raw)), .("str", Value.Str(text))])
+	let cborWire = MustEncodeCbor(t, cborDoc)
+	t.Assert(MustDecodeCbor(t, cborWire).Equals(cborDoc), "CBOR large bin/str payload round-trip")
+}
+
+@Bench
+fun BenchBulkBinAndStrEncodeDecode(b: ^testing.Bench) {
+	let raw = MakePatternBytes(4096)
+	let text = MakeRepeatedByteString(b'q', 4096)
+	let doc = FromStringMap([.("bin", Value.Bin(raw)), .("str", Value.Str(text))])
+	let wire: List[U8] = match Encode(doc) {
+		.Ok(w) => w
+		.Err(_) => []
+	}
+	b.Run("encode_4k_bin_str", (sb) => {
+		sb.SetBytes(wire.Len())
+		sb.Iter(() => {
+			match Encode(doc) {
+				.Ok(w) => sb.Keep(w.Len())
+				.Err(_) => {}
+			}
+		})
+	})
+	b.Run("decode_4k_bin_str", (sb) => {
+		sb.SetBytes(wire.Len())
+		sb.Iter(() => {
+			match Decode(wire) {
 				.Ok(v) => sb.Keep(v.Len())
 				.Err(_) => {}
 			}
