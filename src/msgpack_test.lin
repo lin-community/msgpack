@@ -587,12 +587,14 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	t.Assert(vFromCbor.Equals(vFromStd), "JsonValue -> MsgPack -> CBOR structural equality")
 
 	let backToStd = match ToJsonValue(vFromCbor) {
+
 		.Ok(j) => j
 		.Err(e) => {
 			t.Fail("ToJsonValue failed: " + e)
 			json.JsonValue.Null
 		}
 	}
+
 	t.Equal(backToStd.Stringify(), "{\"service\":\"lin-rpc\",\"version\":1,\"active\":true,\"nothing\":null,\"ports\":[8080,-1,0]}")
 
 	// 2. Full RFC 8259 JSON text (with floats, U64_MAX, I64_MIN, unicode surrogate escapes) <-> MsgPack <-> CBOR <-> JSON
@@ -621,13 +623,16 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	t.Assert(richValCbor.Equals(richValMp), "rich JSON MsgPack <-> CBOR round-trip")
 
 	let jsonOut = match MsgpackToJson(richMp) {
+
 		.Ok(s) => s
 		.Err(e) => {
 			t.Fail("MsgpackToJson failed: " + e)
 			""
 		}
 	}
+
 	let reparsed = match FromJson(jsonOut) {
+
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail("FromJson failed: " + e)
@@ -637,12 +642,14 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	t.Assert(reparsed.Equals(richValMp), "MsgpackToJson -> FromJson round-trip")
 
 	let cborDirect = match JsonToCbor(richJson) {
+
 		.Ok(b) => b
 		.Err(e) => {
 			t.Fail(e)
 			List[U8].New()
 		}
 	}
+
 	t.Assert(EqualBytes(cborDirect, richCbor), "JsonToCbor matches JsonToMsgpack -> EncodeCbor")
 	let cborJsonOut = match CborToJson(cborDirect) {
 		.Ok(s) => s
@@ -814,4 +821,148 @@ fun TestReadmeExampleCborSequenceAndNestingDepth(t: ^testing.Test) {
 	if let .Ok(_) = DecodeCbor(deepCbor) {
 		t.Fail("expected CBOR DecodeCbor to reject >256 nesting depth")
 	}
+}
+
+@Test
+fun TestStdJsonFloatBridgeAmplificationBoundariesAndTruncationSweep(t: ^testing.Test) {
+	// 1. std.json.JsonValue.Float round-trip through FromJsonValue / ToJsonValue
+	let jWithFloat = json.JsonValue.Parse("{\"pi\":3.14159,\"neg\":-0.25,\"i\":42}")
+	let vFloat = FromJsonValue(*jWithFloat)
+	if let .Some(piVal) = vFloat.Get("pi") {
+		if let .Some(f) = piVal.AsFloat() {
+			t.Assert(math.Abs(f - 3.14159) < 0.000001)
+		} else {
+			t.Fail("expected Float for pi")
+		}
+	} else {
+		t.Fail("missing pi key")
+	}
+	let backJson = match ToJsonValue(vFloat) {
+		.Ok(jv) => jv
+		.Err(e) => {
+			t.Fail("ToJsonValue failed on float: " + e)
+			json.JsonValue.Null
+		}
+	}
+	t.Assert(FromJsonValue(backJson).Equals(vFloat))
+
+	// 2. Exact str16/bin16 upper boundary (65535 bytes)
+	let s65535 = MakeRepeatedByteString(b'k', 65535)
+	let encS65535 = MustEncode(t, Value.Str(s65535))
+	t.Assert(encS65535[0] == 0xDAu8 && encS65535[1] == 0xFFu8 && encS65535[2] == 0xFFu8)
+	t.Assert(MustDecode(t, encS65535).Equals(Value.Str(s65535)))
+
+	let b65535 = Value.Bin(MakePatternBytes(65535))
+	let encB65535 = MustEncode(t, b65535)
+	t.Assert(encB65535[0] == 0xC5u8 && encB65535[1] == 0xFFu8 && encB65535[2] == 0xFFu8)
+	t.Assert(MustDecode(t, encB65535).Equals(b65535))
+
+	// 3. Exact nesting depth boundary: 256 levels allowed, 257 levels rejected
+	let depth256: List[U8] = []
+	var d: I64 = 0
+	for d < 256 {
+		depth256.Push(0x91u8)
+		d += 1
+	}
+	depth256.Push(0x2Au8)
+	t.Assert(Decode(depth256).Ok() != .None)
+
+	let depth257: List[U8] = [0x91u8]
+	for b in depth256 {
+		depth257.Push(b)
+	}
+	t.Assert(Decode(depth257).Ok() == .None)
+
+	// 4. Truncation sweep at every prefix length of a composite payload
+	let sample = FromStringMap([.("name", Value.Str("lin-msgpack")), .("nums", Value.Array([Value.Int(-100000), Value.Float(2.5), Value.Uint(0xFFFFFFFFFFFFFFFFu64)])), .("bin", Value.Bin([0x01u8, 0x02u8, 0x03u8, 0x04u8])), .("ts", Timestamp(1700000000, 123456789u32))])
+	let mpWire = MustEncode(t, sample)
+	var cut: I64 = 0
+	for cut < mpWire.Len() {
+		let prefix: List[U8] = []
+		var k: I64 = 0
+		for k < cut {
+			prefix.Push(mpWire[k])
+			k += 1
+		}
+		if let .Ok(_) = Decode(prefix) {
+			t.Fail("expected Decode to reject truncated prefix of length ${cut}")
+		}
+		cut += 1
+	}
+
+	// 5. EncodeInto appends cleanly into an existing buffer
+	let buf: List[U8] = [0xAAu8]
+	match EncodeInto(buf, Value.Str("ok")) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e)
+	}
+	t.Equal(buf.Len(), 4)
+	t.Equal(buf[0], 0xAAu8)
+}
+
+@Bench
+fun BenchMsgpackAndCbor(b: ^testing.Bench) {
+	let items: List[Value] = []
+	var i: I64 = 0
+	for i < 64 {
+		items.Push(FromStringMap([.("id", Value.Int(i)), .("name", Value.Str("service-node-alpha")), .("active", Value.Bool(i % 2 == 0)), .("score", Value.Float(99.25)), .("payload", Value.Bin([0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8]))]))
+		i += 1
+	}
+	let doc = Value.Array(items)
+	let mpWire: List[U8] = match Encode(doc) {
+		.Ok(w) => w
+		.Err(_) => []
+	}
+	let cborWire: List[U8] = match EncodeCbor(doc) {
+		.Ok(w) => w
+		.Err(_) => []
+	}
+
+	b.Run("msgpack_encode", (sb) => {
+
+		sb.SetBytes(mpWire.Len())
+		sb.Iter(() => {
+			match Encode(doc) {
+
+				.Ok(w) => sb.Keep(w.Len())
+				.Err(_) => {}
+			}
+		})
+	})
+
+	b.Run("msgpack_decode", (sb) => {
+
+		sb.SetBytes(mpWire.Len())
+		sb.Iter(() => {
+			match Decode(mpWire) {
+
+				.Ok(v) => sb.Keep(v.Len())
+				.Err(_) => {}
+			}
+		})
+	})
+
+	b.Run("cbor_encode", (sb) => {
+
+		sb.SetBytes(cborWire.Len())
+		sb.Iter(() => {
+			match EncodeCbor(doc) {
+
+				.Ok(w) => sb.Keep(w.Len())
+				.Err(_) => {}
+			}
+		})
+	})
+
+	b.Run("cbor_decode", (sb) => {
+
+		sb.SetBytes(cborWire.Len())
+		sb.Iter(() => {
+			match DecodeCbor(cborWire) {
+
+				.Ok(v) => sb.Keep(v.Len())
+				.Err(_) => {}
+			}
+		})
+	})
 }
