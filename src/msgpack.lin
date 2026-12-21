@@ -285,7 +285,7 @@ pub fun HexEncodeBytes(bytes: List[U8]) -> String {
 ///
 /// Delegates decoding to `byteutil.HexToBytes` while preserving msgpack's error strings.
 pub fun HexDecodeBytes(hexStr: String) -> List[U8] ! String {
-	let clean: List[U8] = []
+	let clean: List[U8] = List[U8].WithCapacity(hexStr.Len())
 	var i: I64 = 0
 	for i < hexStr.Len() {
 		let b = hexStr.ByteAt(i)
@@ -370,7 +370,7 @@ pub fun Timestamp(sec: I64, nsec: U32) -> Value {
 		s += (ns / 1000000000u32) as I64
 		ns = ns % 1000000000u32
 	}
-	var payload: List[U8] = []
+	var payload: List[U8] = List[U8].WithCapacity(12)
 	if s >= 0 && s >> 34 == 0 {
 		let data64 = ns as U64 << 34u64 | s as U64
 		if data64 & 0xFFFFFFFF00000000u64 == 0u64 {
@@ -429,7 +429,7 @@ pub fun Tagged(tag: U64, item: Value) -> Value {
 
 /// Builds a `Value.Map` from `(String, Value)` entries.
 pub fun FromStringMap(entries: List[struct(String, Value)]) -> Value {
-	let out: List[struct(Value, Value)] = []
+	let out: List[struct(Value, Value)] = List[struct(Value, Value)].WithCapacity(entries.Len())
 	for pair in entries {
 		out.Push(.(Value.Str(pair.0), pair.1))
 	}
@@ -664,14 +664,14 @@ def Value {
 		match self {
 			.Tag(_, inner) => (*inner).UnwrapTags()
 			.Array(items) => {
-				let out: List[Value] = []
+				let out: List[Value] = List[Value].WithCapacity(items.Len())
 				for item in items {
 					out.Push(item.UnwrapTags())
 				}
 				Value.Array(out)
 			}
 			.Map(entries) => {
-				let out: List[struct(Value, Value)] = []
+				let out: List[struct(Value, Value)] = List[struct(Value, Value)].WithCapacity(entries.Len())
 				for pair in entries {
 					out.Push(.(pair.0.UnwrapTags(), pair.1.UnwrapTags()))
 				}
@@ -781,6 +781,218 @@ def Value {
 // MessagePack Wire Encoder & Decoder
 // ============================================================================
 
+const MAX_ENCODE_PREALLOC: I64 = 16 * 1024 * 1024
+
+fun MsgpackUintEncodedSize(u: U64) -> I64 {
+	if u <= 0x7Fu64 {
+		1
+	} else if u <= 0xFFu64 {
+		2
+	} else if u <= 0xFFFFu64 {
+		3
+	} else if u <= 0xFFFFFFFFu64 {
+		5
+	} else {
+		9
+	}
+}
+
+fun MsgpackIntEncodedSize(n: I64) -> I64 {
+	if n >= 0 {
+		MsgpackUintEncodedSize(n as U64)
+	} else if n >= -32 {
+		1
+	} else if n >= -128 {
+		2
+	} else if n >= -32768 {
+		3
+	} else if n >= -2147483648 {
+		5
+	} else {
+		9
+	}
+}
+
+fun MsgpackStrHeaderSize(n: I64) -> I64 {
+	if n <= 31 {
+		1
+	} else if n <= 255 {
+		2
+	} else if n <= 65535 {
+		3
+	} else {
+		5
+	}
+}
+
+fun MsgpackBinHeaderSize(n: I64) -> I64 {
+	if n <= 255 {
+		2
+	} else if n <= 65535 {
+		3
+	} else {
+		5
+	}
+}
+
+fun MsgpackExtHeaderSize(n: I64) -> I64 {
+	if n == 1 || n == 2 || n == 4 || n == 8 || n == 16 {
+		2
+	} else if n <= 255 {
+		3
+	} else if n <= 65535 {
+		4
+	} else {
+		6
+	}
+}
+
+fun MsgpackContainerHeaderSize(n: I64) -> I64 {
+	if n <= 15 {
+		1
+	} else if n <= 65535 {
+		3
+	} else {
+		5
+	}
+}
+
+fun EstimateMsgpackSize(v: Value, depth: I64) -> I64 {
+	if depth > MAX_NESTING_DEPTH { return 0 }
+	match v {
+		.Nil => 1
+		.Bool(_) => 1
+		.Int(n) => MsgpackIntEncodedSize(n)
+		.Uint(u) => MsgpackUintEncodedSize(u)
+		.Float(_) => 9
+		.Str(s) => {
+			let n = s.Len()
+			if n > MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			MsgpackStrHeaderSize(n) + n
+		}
+		.Bin(data) => {
+			let n = data.Len()
+			if n > MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			MsgpackBinHeaderSize(n) + n
+		}
+		.Array(items) => {
+			var total = MsgpackContainerHeaderSize(items.Len())
+			if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			for item in items {
+				total += EstimateMsgpackSize(item, depth + 1)
+				if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			}
+			total
+		}
+		.Map(entries) => {
+			var total = MsgpackContainerHeaderSize(entries.Len())
+			if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			for pair in entries {
+				total += EstimateMsgpackSize(pair.0, depth + 1)
+				if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+				total += EstimateMsgpackSize(pair.1, depth + 1)
+				if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			}
+			total
+		}
+		.Ext(_, payload) => {
+			let n = payload.Len()
+			if n > MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			MsgpackExtHeaderSize(n) + n
+		}
+		.Tag(_, _) => 0
+		.Simple(_) => 0
+	}
+}
+
+fun CborHeaderSize(val: U64) -> I64 {
+	if val <= 23u64 {
+		1
+	} else if val <= 0xFFu64 {
+		2
+	} else if val <= 0xFFFFu64 {
+		3
+	} else if val <= MAX_U32_AS_U64 {
+		5
+	} else {
+		9
+	}
+}
+
+fun EstimateCborSize(v: Value, depth: I64) -> I64 {
+	if depth > MAX_NESTING_DEPTH { return 0 }
+	match v {
+		.Nil => 1
+		.Bool(_) => 1
+		.Int(n) => {
+			if n >= 0 {
+				CborHeaderSize(n as U64)
+			} else {
+				CborHeaderSize(n as U64 ^ 0xFFFFFFFFFFFFFFFFu64)
+			}
+		}
+		.Uint(u) => CborHeaderSize(u)
+		.Float(_) => 9
+		.Str(s) => {
+			let n = s.Len()
+			if n > MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			CborHeaderSize(n as U64) + n
+		}
+		.Bin(data) => {
+			let n = data.Len()
+			if n > MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			CborHeaderSize(n as U64) + n
+		}
+		.Array(items) => {
+			var total = CborHeaderSize(items.Len() as U64)
+			if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			for item in items {
+				total += EstimateCborSize(item, depth + 1)
+				if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			}
+			total
+		}
+		.Map(entries) => {
+			var total = CborHeaderSize(entries.Len() as U64)
+			if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			for pair in entries {
+				total += EstimateCborSize(pair.0, depth + 1)
+				if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+				total += EstimateCborSize(pair.1, depth + 1)
+				if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			}
+			total
+		}
+		.Tag(tag, inner) => {
+			var total = CborHeaderSize(tag)
+			if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			total += EstimateCborSize(*inner, depth + 1)
+			if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			total
+		}
+		.Simple(sv) => {
+			if sv <= 23u8 {
+				1
+			} else if sv < 32u8 {
+				0
+			} else {
+				2
+			}
+		}
+		.Ext(_, _) => 0
+	}
+}
+
+fun InitialContainerCapacity(count: I64) -> I64 {
+	if count <= 0 {
+		0
+	} else if count <= 1024 {
+		count
+	} else {
+		1024
+	}
+}
+
 fun EncodeMsgpackUint(out: List[U8], u: U64) {
 	if u <= 0x7Fu64 {
 		out.Push(u as U8)
@@ -851,7 +1063,7 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 				out.Push(MP_STR32)
 				WriteBeU32(out, n as U32)
 			}
-			byteutil.AppendString(out, s)
+			out.AppendSlice(s.Bytes())
 		}
 		.Bin(data) => {
 			let n = data.Len()
@@ -868,7 +1080,7 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 				out.Push(MP_BIN32)
 				WriteBeU32(out, n as U32)
 			}
-			byteutil.AppendList(out, data)
+			out.AppendAll(data)
 		}
 		.Array(items) => {
 			let n = items.Len()
@@ -939,7 +1151,7 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 				WriteBeU32(out, n as U32)
 				out.Push(tByte)
 			}
-			byteutil.AppendList(out, payload)
+			out.AppendAll(payload)
 		}
 		.Tag(_, _) => {
 			return .Err("msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first")
@@ -953,20 +1165,26 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 
 /// Appends compact canonical MessagePack wire bytes for `v` into `out`.
 pub fun EncodeInto(out: List[U8], v: Value) -> Unit ! String {
+	let estimated = EstimateMsgpackSize(v, 0)
+	if estimated > 0 {
+		out.Reserve(estimated)
+	}
 	_ = try EncodeMsgpackInto(out, v, 0)
 	.Ok(.())
 }
 
 /// Serializes `v` into compact canonical MessagePack wire bytes.
 pub fun Encode(v: Value) -> List[U8] ! String {
-	var out: List[U8] = []
+	let estimated = EstimateMsgpackSize(v, 0)
+	var out: List[U8] = List[U8].WithCapacity(estimated)
 	_ = try EncodeMsgpackInto(out, v, 0)
 	.Ok(out)
 }
 
 /// Encodes a 32-bit IEEE-754 float explicitly using the 5-byte MessagePack `float 32` (`0xca`) format.
 pub fun EncodeFloat32(f: F32) -> List[U8] {
-	var out: List[U8] = [MP_FLOAT32]
+	var out: List[U8] = List[U8].WithCapacity(5)
+	out.Push(MP_FLOAT32)
 	WriteBeU32(out, F32ToBits(f))
 	out
 }
@@ -980,7 +1198,7 @@ fun DecodeMsgpackStr(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I6
 	if !byteutil.IsValidUtf8Range(data, pos, endPos) {
 		return .Err("msgpack: invalid UTF-8 in string")
 	}
-	.Ok(.(Value.Str(byteutil.ToStringBytesRange(data, pos, endPos)), endPos))
+	.Ok(.(Value.Str(String.FromBytes(data[pos..endPos])), endPos))
 }
 
 fun DecodeMsgpackBin(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! String {
@@ -992,7 +1210,9 @@ fun DecodeMsgpackBin(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I6
 		return .Ok(.(Value.Bin(empty), pos))
 	}
 	let endPos = pos + byteLen
-	.Ok(.(Value.Bin(byteutil.SliceBytes(data, pos, endPos)), endPos))
+	let out: List[U8] = List[U8].WithCapacity(byteLen)
+	out.AppendSlice(data[pos..endPos])
+	.Ok(.(Value.Bin(out), endPos))
 }
 
 fun DecodeMsgpackExt(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! String {
@@ -1003,7 +1223,9 @@ fun DecodeMsgpackExt(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I6
 		return .Err("msgpack: truncated ext payload")
 	}
 	let endPos = payloadStart + byteLen
-	.Ok(.(Value.Ext(extType, byteutil.SliceBytes(data, payloadStart, endPos)), endPos))
+	let out: List[U8] = List[U8].WithCapacity(byteLen)
+	out.AppendSlice(data[payloadStart..endPos])
+	.Ok(.(Value.Ext(extType, out), endPos))
 }
 
 fun DecodeMsgpackArray(data: List[U8], startPos: I64, count: I64, depth: I64) -> struct(Value, I64) ! String {
@@ -1013,7 +1235,7 @@ fun DecodeMsgpackArray(data: List[U8], startPos: I64, count: I64, depth: I64) ->
 	if count < 0 || count > data.Len() - startPos {
 		return .Err("msgpack: truncated array payload")
 	}
-	let items: List[Value] = []
+	let items: List[Value] = List[Value].WithCapacity(InitialContainerCapacity(count))
 	var pos = startPos
 	var i: I64 = 0
 	for i < count {
@@ -1032,7 +1254,7 @@ fun DecodeMsgpackMap(data: List[U8], startPos: I64, count: I64, depth: I64) -> s
 	if count < 0 || count > (data.Len() - startPos) / 2 {
 		return .Err("msgpack: truncated map payload")
 	}
-	let entries: List[struct(Value, Value)] = []
+	let entries: List[struct(Value, Value)] = List[struct(Value, Value)].WithCapacity(InitialContainerCapacity(count))
 	var pos = startPos
 	var i: I64 = 0
 	for i < count {
@@ -1278,11 +1500,11 @@ fun EncodeCborInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 		}
 		.Bin(data) => {
 			WriteCborHeader(out, 2u8, data.Len() as U64)
-			byteutil.AppendList(out, data)
+			out.AppendAll(data)
 		}
 		.Str(s) => {
 			WriteCborHeader(out, 3u8, s.Len() as U64)
-			byteutil.AppendString(out, s)
+			out.AppendSlice(s.Bytes())
 		}
 		.Array(items) => {
 			WriteCborHeader(out, 4u8, items.Len() as U64)
@@ -1329,7 +1551,8 @@ fun EncodeCborInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 
 /// Serializes `v` into RFC 8949 CBOR using preferred shortest integer and IEEE-754 float widths.
 pub fun EncodeCbor(v: Value) -> List[U8] ! String {
-	var out: List[U8] = []
+	let estimated = EstimateCborSize(v, 0)
+	var out: List[U8] = List[U8].WithCapacity(estimated)
 	_ = try EncodeCborInto(out, v, 0)
 	.Ok(out)
 }
@@ -1418,12 +1641,9 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 					return .Err("cbor: truncated indefinite byte string chunk")
 				}
 				let chunkLen = chunkArg.0 as I64
-				var k: I64 = 0
-				for k < chunkLen {
-					acc.Push(data[chunkArg.1 + k])
-					k += 1
-				}
-				pos = chunkArg.1 + chunkLen
+				let chunkEnd = chunkArg.1 + chunkLen
+				acc.AppendSlice(data[chunkArg.1..chunkEnd])
+				pos = chunkEnd
 			}
 			return .Ok(.(Value.Bin(acc), pos))
 		}
@@ -1502,6 +1722,7 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 		let rem = (data.Len() - arg.1) as U64
 		if arg.0 > rem { return .Err("cbor: truncated array payload") }
 		let count = arg.0 as I64
+		items.Reserve(InitialContainerCapacity(count))
 		var pos = arg.1
 		var i: I64 = 0
 		for i < count {
@@ -1539,6 +1760,7 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 		let maxPairs = ((data.Len() - arg.1) / 2) as U64
 		if arg.0 > maxPairs { return .Err("cbor: truncated map payload") }
 		let count = arg.0 as I64
+		entries.Reserve(InitialContainerCapacity(count))
 		var pos = arg.1
 		var i: I64 = 0
 		for i < count {
@@ -1618,14 +1840,14 @@ pub fun FromJsonValue(j: json.JsonValue) -> Value {
 		.Float(f) => Value.Float(f)
 		.Str(s) => Value.Str(s)
 		.Arr(items) => {
-			let out: List[Value] = []
+			let out: List[Value] = List[Value].WithCapacity(items.Len())
 			for item in items {
 				out.Push(FromJsonValue(*item))
 			}
 			Value.Array(out)
 		}
 		.Obj(entries) => {
-			let out: List[struct(Value, Value)] = []
+			let out: List[struct(Value, Value)] = List[struct(Value, Value)].WithCapacity(entries.Len())
 			for e in entries {
 				out.Push(.(Value.Str(e.key), FromJsonValue(*e.val)))
 			}
@@ -1664,7 +1886,7 @@ pub fun ToJsonValue(v: Value) -> json.JsonValue ! String {
 		}
 		.Str(s) => .Ok(json.JsonValue.Str(s))
 		.Array(items) => {
-			let out: List[^json.JsonValue] = []
+			let out: List[^json.JsonValue] = List[^json.JsonValue].WithCapacity(items.Len())
 			for item in items {
 				let jv = try ToJsonValue(item)
 				out.Push(box jv)
@@ -1672,7 +1894,7 @@ pub fun ToJsonValue(v: Value) -> json.JsonValue ! String {
 			.Ok(json.JsonValue.Arr(out))
 		}
 		.Map(entries) => {
-			let out: List[json.JsonEntry] = []
+			let out: List[json.JsonEntry] = List[json.JsonEntry].WithCapacity(entries.Len())
 			for pair in entries {
 				let keyStr = match pair.0.UnwrapTags() {
 					.Str(k) => k

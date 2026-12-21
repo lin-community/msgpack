@@ -1126,6 +1126,60 @@ fun TestBulkAppendPathsLargeBinaryAndString(t: ^testing.Test) {
 	t.Assert(MustDecodeCbor(t, cborWire).Equals(cborDoc), "CBOR large bin/str payload round-trip")
 }
 
+@Test
+fun TestEncodeBufferPreallocationAndBulkRoundTrips(t: ^testing.Test) {
+	let raw = MakePatternBytes(20000)
+	let text = MakeRepeatedByteString(b'm', 17000)
+	let nested = FromStringMap([.("bin", Value.Bin(raw)), .("str", Value.Str(text)), .("ext", Value.Ext(-7 as I8, raw)), .("arr", Value.Array([Value.Int(-1), Value.Uint(0xFFFFFFFFFFFFFFFFu64), Value.Float(1.5), Value.Bool(true), Value.Nil, Value.Str("")])), .("map", Value.Map([.(Value.Int(1), Value.Bin(List[U8].New())), .(Value.Str("k"), Value.Ext(3, List[U8].New()))])), .("ts", Timestamp(1700000000, 123u32))])
+	let wire = MustEncode(t, nested)
+	t.Assert(MustDecode(t, wire).Equals(nested), "nested preallocated encode round-trip")
+
+	// EncodeInto reserves capacity on an existing buffer without disturbing its prefix.
+	let prefix: List[U8] = [0xAAu8, 0xBBu8, 0xCCu8]
+	let appended = List[U8].WithCapacity(prefix.Len() + wire.Len())
+	appended.AppendAll(prefix)
+	match EncodeInto(appended, nested) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e)
+	}
+	t.Equal(appended.Len(), prefix.Len() + wire.Len())
+	t.Equal(appended[0], 0xAAu8)
+	t.Equal(appended[1], 0xBBu8)
+	t.Equal(appended[2], 0xCCu8)
+	let tail = List[U8].WithCapacity(wire.Len())
+	tail.AppendSlice(appended[prefix.Len()..appended.Len()])
+	t.Assert(EqualBytes(tail, wire), "EncodeInto appended wire matches Encode")
+
+	// Repeating EncodeInto on the same buffer appends a second identical message.
+	match EncodeInto(appended, nested) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e)
+	}
+	t.Equal(appended.Len(), prefix.Len() + wire.Len() * 2)
+	let second = List[U8].WithCapacity(wire.Len())
+	second.AppendSlice(appended[prefix.Len() + wire.Len()..appended.Len()])
+	t.Assert(EqualBytes(second, wire), "second EncodeInto append matches Encode")
+
+	// CBOR preallocation path preserves tagged/nested/empty/bulk values.
+	let cborDoc = Value.Tag(99u64, box FromStringMap([.("bin", Value.Bin(raw)), .("str", Value.Str(text)), .("emptyBin", Value.Bin(List[U8].New())), .("emptyStr", Value.Str("")), .("arr", Value.Array([Value.Int(-1), Value.Uint(0xFFFFFFFFFFFFFFFFu64), Value.Float(1.5), Value.Simple(255u8)])), .("map", Value.Map([.(Value.Int(1), Value.Nil), .(Value.Str("k"), Value.Bool(false))]))]))
+	let cborWire = MustEncodeCbor(t, cborDoc)
+	t.Assert(MustDecodeCbor(t, cborWire).Equals(cborDoc), "nested preallocated CBOR encode round-trip")
+
+	// Encoder error behavior remains unchanged for invalid value variants.
+	match Encode(Value.Tag(1u64, box Value.Nil)) {
+		.Ok(_) => t.Fail("Tag must not encode as MessagePack")
+		.Err(e) => t.Equal(e, "msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first")
+	}
+	match Encode(Value.Simple(1u8)) {
+		.Ok(_) => t.Fail("Simple must not encode as MessagePack")
+		.Err(e) => t.Equal(e, "msgpack: CBOR Simple value cannot be encoded as MessagePack")
+	}
+	match EncodeCbor(Value.Ext(1 as I8, List[U8].New())) {
+		.Ok(_) => t.Fail("Ext must not encode as CBOR")
+		.Err(e) => t.Equal(e, "cbor: MessagePack Ext cannot be encoded directly as CBOR; use Value.Tag instead")
+	}
+}
+
 @Bench
 fun BenchBulkBinAndStrEncodeDecode(b: ^testing.Bench) {
 	let raw = MakePatternBytes(4096)
