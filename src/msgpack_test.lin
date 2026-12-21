@@ -771,6 +771,49 @@ fun TestUtf8ValidationEdgeCases(t: ^testing.Test) {
 }
 
 @Test
+fun TestByteAndHexWrapperBoundaries(t: ^testing.Test) {
+	// Raw byte/string wrappers preserve NUL and non-UTF-8 bytes without validation.
+	let raw: List[U8] = [0x00u8, 0x41u8, 0x80u8, 0xFFu8]
+	t.Equal(BytesToString(raw).Len(), 4)
+	t.Assert(EqualBytes(StringToBytes(BytesToString(raw)), raw), "StringToBytes/BytesToString raw round-trip")
+	t.Assert(EqualBytes(StringToBytes(""), []), "StringToBytes empty")
+	t.Equal(BytesToString([]), "")
+	t.Assert(EqualBytes([], []), "EqualBytes empty")
+	t.Assert(!EqualBytes(raw, [0x00u8, 0x41u8, 0x80u8]), "EqualBytes length mismatch")
+	t.Assert(!EqualBytes(raw, [0x00u8, 0x42u8, 0x80u8, 0xFFu8]), "EqualBytes content mismatch")
+	t.Assert(EqualBytes([0x7Fu8, 0x80u8], [0x7Fu8, 0x80u8]), "EqualBytes exact match")
+
+	// Hex wrappers: lowercase encode, whitespace-tolerant decoding, exact error strings.
+	t.Equal(HexEncodeBytes([]), "")
+	t.Equal(HexEncodeBytes([0x00u8, 0x0Fu8, 0x7Fu8, 0x80u8, 0xFFu8]), "000f7f80ff")
+	match HexDecodeBytes(" 00 0F\t7f\n80\rff ") {
+		.Ok(decoded) => t.Assert(EqualBytes(decoded, [0x00u8, 0x0Fu8, 0x7Fu8, 0x80u8, 0xFFu8]), "HexDecodeBytes whitespace/case")
+		.Err(e) => t.Fail("HexDecodeBytes whitespace/case failed: " + e)
+	}
+	match HexDecodeBytes("") {
+		.Ok(empty) => t.Equal(empty.Len(), 0)
+		.Err(e) => t.Fail("HexDecodeBytes empty failed: " + e)
+	}
+	match HexDecodeBytes("0") {
+		.Ok(_) => t.Fail("HexDecodeBytes must reject odd length")
+		.Err(e) => t.Equal(e, "msgpack: odd hex string length")
+	}
+	match HexDecodeBytes("0g") {
+		.Ok(_) => t.Fail("HexDecodeBytes must reject invalid hex digit")
+		.Err(e) => t.Equal(e, "msgpack: invalid hex digit")
+	}
+
+	// OOB/inverted UTF-8 ranges return false (shared checked semantics); valid subranges preserved.
+	let utf8: List[U8] = [0x41u8, 0xC3u8, 0xA9u8]
+	t.Assert(IsValidUtf8Slice(utf8, 1, 3), "UTF-8 range wrapper valid subrange")
+	t.Assert(!IsValidUtf8Slice(utf8, 1, 2), "UTF-8 range wrapper truncated subrange")
+	t.Assert(!IsValidUtf8Slice(utf8, -1, 2), "UTF-8 range wrapper negative start")
+	t.Assert(!IsValidUtf8Slice(utf8, 2, 1), "UTF-8 range wrapper inverted range")
+	t.Assert(!IsValidUtf8Slice(utf8, 0, 4), "UTF-8 range wrapper end past length")
+	t.Assert(IsValidUtf8Slice(utf8, 3, 3), "UTF-8 range wrapper empty end range")
+}
+
+@Test
 fun TestMalformedTruncatedAndSecurityRejections(t: ^testing.Test) {
 	// MessagePack reserved 0xc1, empty, trailing, truncated headers & oversized claims, invalid UTF-8
 	let badMsgpackHex: List[String] = ["", "c1", "9201c1", "81a16bc1", "0001", "cc", "cd01", "ce000102", "cf00010203040506", "d0", "d100", "d2000102", "d300010203040506", "ca3f8000", "cb3ff00000000000", "a568656c6c", "d9056162", "da00056162", "dbffffffff61", "c4030102", "c500040102", "c6ffffffff01", "d4", "d401", "d6ff010203", "c70401aabb", "c9ffffffff01aa", "9201", "dc00050102", "ddffffffff01", "81a161", "df7fffffffa16101", "a2c328", "a2c0af", "a3eda080"]

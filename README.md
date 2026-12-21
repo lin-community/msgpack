@@ -9,21 +9,29 @@ Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with `std.jso
 - **RFC 8949 CBOR Codec (`EncodeCbor`, `DecodeCbor`, `DecodeCborAt`)**: Major types 0..7 including preferred shortest integer and IEEE-754 `float16` (`0xf9`) / `float32` (`0xfa`) / `float64` (`0xfb`) encoding & decoding, semantic tags (major 6), and indefinite-length byte strings, text strings, arrays, and maps (`0x5f`/`0x7f`/`0x9f`/`0xbf` ... `0xff`).
 - **`std.json` & RFC 8259 JSON Bridge**: `ToJsonValue`, `FromJsonValue`, `JsonToMsgpack`, `MsgpackToJson`, `JsonToCbor`, and `CborToJson`.
 
+## Dependencies
+
+零第三方依赖；纯 Lin，仅依赖 lin-community 纯 Lin 包（lin-community/bytes）。
+
+Zero third-party dependencies; pure Lin, with only the pure-Lin `lin-community/bytes` (`0.2.0`) package as a dependency. Public byte/string/hex/UTF-8 helpers (`StringToBytes`, `BytesToString`, `EqualBytes`, `HexEncodeBytes`, `HexDecodeBytes`, `IsValidUtf8Slice`, `IsValidUtf8`) delegate to `lin-community/bytes`. `EqualBytes` is not constant-time and must not be used for MAC, tag, or secret comparisons.
+
 ## Performance Notes
 
-- Canonical MessagePack/CBOR encoders append scalar headers directly and copy `bin`/`str`/`ext` payloads through `AppendBytes`/`AppendStringBytes`; decoders slice results through `SliceBytes`/`SliceBytesToString`. Because current `std.prelude.List[T]` exposes no reserve/preallocation or bulk-append API, these payload helpers copy one byte at a time via `List.Push` (tracked in workspace `LIN_ISSUES.md` `ISSUE-019`).
+- Canonical MessagePack/CBOR encoders append scalar headers directly and copy `bin`/`str`/`ext` payloads through `bytes.AppendList`/`bytes.AppendString`; decoders slice results through `bytes.SliceBytes`/`bytes.ToStringBytesRange`. Big-endian scalar read/write helpers remain local unchecked hot-loop helpers (`WriteBeU*`/`ReadBeU*`). Because current `std.prelude.List[T]` exposes no reserve/preallocation or bulk-append API, these payload helpers still copy one byte at a time via `List.Push` (tracked in workspace `LIN_ISSUES.md` `ISSUE-019`).
 - Wire compatibility, strict validation, and boundary behavior are covered by the test suite and `@Bench` benchmarks (`lin bench .`); helpers can switch to bulk copy internally later without changing the public API.
 
 ## Installation
 
 ```toml
 [dependencies]
-"lin-community/msgpack" = "0.1.0"
+"lin-community/msgpack" = "0.1.2"
 ```
 
 ```bash
 lin fetch
 ```
+
+Requires Lin `>=0.19.2`; `lin fetch` also resolves the pure-Lin `lin-community/bytes 0.2.0` dependency.
 
 ## Usage
 

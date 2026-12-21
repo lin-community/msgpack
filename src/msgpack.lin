@@ -1,8 +1,8 @@
 //! Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with `std.json` interoperability.
 
+import bytes as byteutil
 import core.math
 import std.json
-import std.strings
 
 const MAX_NESTING_DEPTH: I64 = 256
 const MAX_I64_AS_U64: U64 = 0x7FFFFFFFFFFFFFFFu64
@@ -259,57 +259,31 @@ fun TryF64BitsToF32Exact(bits64: U64) -> ?U32 {
 // Byte, Endianness, Hex, and UTF-8 Helpers
 // ============================================================================
 
-/// Converts a `String`'s raw UTF-8 bytes into a `List[U8]`.
+/// Converts a `String`'s raw UTF-8 bytes into a `List[U8]` via `byteutil.FromStringBytes`.
 pub fun StringToBytes(s: String) -> List[U8] {
-	let out: List[U8] = []
-	var i: I64 = 0
-	for i < s.Len() {
-		out.Push(s.ByteAt(i))
-		i += 1
-	}
-	out
+	byteutil.FromStringBytes(s)
 }
 
-/// Converts raw `bytes` into a `String` without UTF-8 validation.
+/// Converts raw `bytes` into a `String` without UTF-8 validation via `byteutil.ToStringBytes`.
 pub fun BytesToString(bytes: List[U8]) -> String {
-	let sb = StringBuilder.New()
-	for b in bytes {
-		sb.AppendByte(b)
-	}
-	sb.Build()
+	byteutil.ToStringBytes(bytes)
 }
 
-/// Returns `true` if `a` and `b` have identical byte length and contents.
+/// Returns `true` if `a` and `b` have identical byte length and contents via `byteutil.EqualBytes`.
+///
+/// Not constant-time: do not use for MAC, tag, or secret comparisons.
 pub fun EqualBytes(a: List[U8], b: List[U8]) -> Bool {
-	if a.Len() != b.Len() { return false }
-	var i: I64 = 0
-	for i < a.Len() {
-		if a[i] != b[i] { return false }
-		i += 1
-	}
-	true
+	byteutil.EqualBytes(a, b)
 }
 
-/// Encodes `bytes` as a lowercase hexadecimal string.
+/// Encodes `bytes` as a lowercase hexadecimal string via `byteutil.BytesToHex`.
 pub fun HexEncodeBytes(bytes: List[U8]) -> String {
-	let hex = "0123456789abcdef"
-	let sb = StringBuilder.New()
-	for b in bytes {
-		let v = b as I64
-		sb.AppendByte(hex.ByteAt(v >> 4 & 15))
-		sb.AppendByte(hex.ByteAt(v & 15))
-	}
-	sb.Build()
-}
-
-fun HexDigitVal(b: U8) -> I64 {
-	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
-	if b >= b'a' && b <= b'f' { return 10 + (b - b'a') as I64 }
-	if b >= b'A' && b <= b'F' { return 10 + (b - b'A') as I64 }
-	-1
+	byteutil.BytesToHex(bytes)
 }
 
 /// Decodes a hexadecimal string (ignoring optional ASCII spaces) into a `List[U8]`.
+///
+/// Delegates decoding to `byteutil.HexToBytes` while preserving msgpack's error strings.
 pub fun HexDecodeBytes(hexStr: String) -> List[U8] ! String {
 	let clean: List[U8] = []
 	var i: I64 = 0
@@ -321,16 +295,10 @@ pub fun HexDecodeBytes(hexStr: String) -> List[U8] ! String {
 		i += 1
 	}
 	if clean.Len() % 2 != 0 { return .Err("msgpack: odd hex string length") }
-	let out: List[U8] = []
-	var j: I64 = 0
-	for j < clean.Len() {
-		let hi = HexDigitVal(clean[j])
-		let lo = HexDigitVal(clean[j + 1])
-		if hi < 0 || lo < 0 { return .Err("msgpack: invalid hex digit") }
-		out.Push((hi << 4 | lo) as U8)
-		j += 2
+	match byteutil.HexToBytes(byteutil.ToStringBytes(clean)) {
+		.Ok(out) => .Ok(out)
+		.Err(_) => .Err("msgpack: invalid hex digit")
 	}
-	.Ok(out)
 }
 
 fun WriteBeU16(out: List[U8], v: U16) {
@@ -376,104 +344,17 @@ fun ReadBeU64(data: List[U8], pos: I64) -> U64 {
 	hi << 32u64 | lo
 }
 
-// NOTE(lin): std List[T] has no reserve/preallocation or bulk-append API
-// (see LIN_ISSUES.md ISSUE-019), so these bulk helper paths append byte-by-byte
-// via Push until std exposes a bulk copy API. Public wire output is unaffected.
-fun AppendBytes(out: List[U8], src: List[U8]) {
-	var i: I64 = 0
-	let n = src.Len()
-	for i < n {
-		out.Push(src[i])
-		i += 1
-	}
-}
-
-fun AppendStringBytes(out: List[U8], s: String) {
-	var i: I64 = 0
-	let n = s.Len()
-	for i < n {
-		out.Push(s.ByteAt(i))
-		i += 1
-	}
-}
-
-fun SliceBytes(data: List[U8], start: I64, endExclusive: I64) -> List[U8] {
-	let out: List[U8] = []
-	var i = start
-	for i < endExclusive {
-		out.Push(data[i])
-		i += 1
-	}
-	out
-}
-
-fun SliceBytesToString(data: List[U8], start: I64, endExclusive: I64) -> String {
-	if start >= endExclusive { return "" }
-	let sb = StringBuilder.New()
-	var i = start
-	for i < endExclusive {
-		sb.AppendByte(data[i])
-		i += 1
-	}
-	sb.Build()
-}
-
 /// Validates that `data[start..endExclusive]` is strictly well-formed RFC 3629 UTF-8.
+///
+/// Delegates to `byteutil.IsValidUtf8Range` (checked bounds: out-of-bounds/inverted ranges return `false`).
 pub fun IsValidUtf8Slice(data: List[U8], start: I64, endExclusive: I64) -> Bool {
-	var i = start
-	for i < endExclusive {
-		let b0 = data[i]
-		if b0 <= 0x7Fu8 {
-			i += 1
-			continue
-		}
-		if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
-			if i + 1 >= endExclusive { return false }
-			let b1 = data[i + 1]
-			if b1 & 0xC0u8 != 0x80u8 { return false }
-			i += 2
-			continue
-		}
-		if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
-			if i + 2 >= endExclusive { return false }
-			let b1 = data[i + 1]
-			let b2 = data[i + 2]
-			if b2 & 0xC0u8 != 0x80u8 { return false }
-			if b0 == 0xE0u8 {
-				if b1 < 0xA0u8 || b1 > 0xBFu8 { return false }
-			} else if b0 == 0xEDu8 {
-				if b1 < 0x80u8 || b1 > 0x9Fu8 { return false }
-			} else {
-				if b1 & 0xC0u8 != 0x80u8 { return false }
-			}
-			i += 3
-			continue
-		}
-		if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
-			if i + 3 >= endExclusive { return false }
-			let b1 = data[i + 1]
-			let b2 = data[i + 2]
-			let b3 = data[i + 3]
-			if b2 & 0xC0u8 != 0x80u8 || b3 & 0xC0u8 != 0x80u8 { return false }
-			if b0 == 0xF0u8 {
-				if b1 < 0x90u8 || b1 > 0xBFu8 { return false }
-			} else if b0 == 0xF4u8 {
-				if b1 < 0x80u8 || b1 > 0x8Fu8 { return false }
-			} else {
-				if b1 & 0xC0u8 != 0x80u8 { return false }
-			}
-			i += 4
-			continue
-		}
-		return false
-	}
-	true
+	byteutil.IsValidUtf8Range(data, start, endExclusive)
 }
 
 /// Validates that `s` contains strictly well-formed RFC 3629 UTF-8 bytes without allocating.
-/// Delegates to `std.strings`'s `String.IsValidUtf8` (same RFC 3629 checks).
+/// Delegates to `byteutil.IsValidUtf8String` (same RFC 3629 checks).
 pub fun IsValidUtf8(s: String) -> Bool {
-	s.IsValidUtf8()
+	byteutil.IsValidUtf8String(s)
 }
 
 // ============================================================================
@@ -970,10 +851,10 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 				out.Push(MP_STR32)
 				WriteBeU32(out, n as U32)
 			}
-			AppendStringBytes(out, s)
+			byteutil.AppendString(out, s)
 		}
-		.Bin(bytes) => {
-			let n = bytes.Len()
+		.Bin(data) => {
+			let n = data.Len()
 			if n > MAX_U32_AS_I64 {
 				return .Err("msgpack: binary payload exceeds 32-bit byte length limit")
 			}
@@ -987,7 +868,7 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 				out.Push(MP_BIN32)
 				WriteBeU32(out, n as U32)
 			}
-			AppendBytes(out, bytes)
+			byteutil.AppendList(out, data)
 		}
 		.Array(items) => {
 			let n = items.Len()
@@ -1058,7 +939,7 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 				WriteBeU32(out, n as U32)
 				out.Push(tByte)
 			}
-			AppendBytes(out, payload)
+			byteutil.AppendList(out, payload)
 		}
 		.Tag(_, _) => {
 			return .Err("msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first")
@@ -1096,10 +977,10 @@ fun DecodeMsgpackStr(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I6
 	}
 	if byteLen == 0 { return .Ok(.(Value.Str(""), pos)) }
 	let endPos = pos + byteLen
-	if !IsValidUtf8Slice(data, pos, endPos) {
+	if !byteutil.IsValidUtf8Range(data, pos, endPos) {
 		return .Err("msgpack: invalid UTF-8 in string")
 	}
-	.Ok(.(Value.Str(SliceBytesToString(data, pos, endPos)), endPos))
+	.Ok(.(Value.Str(byteutil.ToStringBytesRange(data, pos, endPos)), endPos))
 }
 
 fun DecodeMsgpackBin(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! String {
@@ -1111,7 +992,7 @@ fun DecodeMsgpackBin(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I6
 		return .Ok(.(Value.Bin(empty), pos))
 	}
 	let endPos = pos + byteLen
-	.Ok(.(Value.Bin(SliceBytes(data, pos, endPos)), endPos))
+	.Ok(.(Value.Bin(byteutil.SliceBytes(data, pos, endPos)), endPos))
 }
 
 fun DecodeMsgpackExt(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! String {
@@ -1122,7 +1003,7 @@ fun DecodeMsgpackExt(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I6
 		return .Err("msgpack: truncated ext payload")
 	}
 	let endPos = payloadStart + byteLen
-	.Ok(.(Value.Ext(extType, SliceBytes(data, payloadStart, endPos)), endPos))
+	.Ok(.(Value.Ext(extType, byteutil.SliceBytes(data, payloadStart, endPos)), endPos))
 }
 
 fun DecodeMsgpackArray(data: List[U8], startPos: I64, count: I64, depth: I64) -> struct(Value, I64) ! String {
@@ -1395,13 +1276,13 @@ fun EncodeCborInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 				WriteCborHeader(out, 1u8, arg)
 			}
 		}
-		.Bin(bytes) => {
-			WriteCborHeader(out, 2u8, bytes.Len() as U64)
-			AppendBytes(out, bytes)
+		.Bin(data) => {
+			WriteCborHeader(out, 2u8, data.Len() as U64)
+			byteutil.AppendList(out, data)
 		}
 		.Str(s) => {
 			WriteCborHeader(out, 3u8, s.Len() as U64)
-			AppendStringBytes(out, s)
+			byteutil.AppendString(out, s)
 		}
 		.Array(items) => {
 			WriteCborHeader(out, 4u8, items.Len() as U64)
@@ -1550,7 +1431,7 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 		let rem = (data.Len() - arg.1) as U64
 		if arg.0 > rem { return .Err("cbor: truncated byte string") }
 		let endPos = arg.1 + arg.0 as I64
-		return .Ok(.(Value.Bin(SliceBytes(data, arg.1, endPos)), endPos))
+		return .Ok(.(Value.Bin(byteutil.SliceBytes(data, arg.1, endPos)), endPos))
 	}
 
 	// Major type 3: UTF-8 text string (definite or indefinite 0x7f ... 0xff)
@@ -1578,7 +1459,7 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 					return .Err("cbor: truncated indefinite text string chunk")
 				}
 				let chunkEnd = chunkArg.1 + chunkArg.0 as I64
-				if !IsValidUtf8Slice(data, chunkArg.1, chunkEnd) {
+				if !byteutil.IsValidUtf8Range(data, chunkArg.1, chunkEnd) {
 					return .Err("cbor: invalid UTF-8 in indefinite text string chunk")
 				}
 				var k = chunkArg.1
@@ -1594,10 +1475,10 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 		let rem = (data.Len() - arg.1) as U64
 		if arg.0 > rem { return .Err("cbor: truncated text string") }
 		let endPos = arg.1 + arg.0 as I64
-		if !IsValidUtf8Slice(data, arg.1, endPos) {
+		if !byteutil.IsValidUtf8Range(data, arg.1, endPos) {
 			return .Err("cbor: invalid UTF-8 in text string")
 		}
-		return .Ok(.(Value.Str(SliceBytesToString(data, arg.1, endPos)), endPos))
+		return .Ok(.(Value.Str(byteutil.ToStringBytesRange(data, arg.1, endPos)), endPos))
 	}
 
 	// Major type 4: array (definite or indefinite 0x9f ... 0xff)
@@ -2006,8 +1887,10 @@ def StrictJsonReader {
 		var acc: U32 = 0u32
 		var i: I64 = 0
 		for i < 4 {
-			let d = HexDigitVal(self.src.ByteAt(self.pos + i))
-			if d < 0 { return .Err("json: invalid hex digit in \\uXXXX escape") }
+			let d = match byteutil.HexNibble(self.src.ByteAt(self.pos + i)) {
+				.Some(v) => v
+				.None => return .Err("json: invalid hex digit in \\uXXXX escape")
+			}
 			acc = acc << 4u32 | d as U32
 			i += 1
 		}
