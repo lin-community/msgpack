@@ -679,6 +679,97 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	t.Equal(unwrappedJson, "{\"uri\":\"https://lin-lang.org\"}")
 }
 
+fun StringFromBytesForTest(t: ^testing.Test, data: List[U8]) -> String {
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < data.Len() {
+		sb.AppendByte(data[i])
+		i += 1
+	}
+	sb.Build()
+}
+
+fun CheckUtf8Case(t: ^testing.Test, label: String, data: List[U8], expected: Bool) {
+	let s = StringFromBytesForTest(t, data)
+	t.Assert(IsValidUtf8(s) == expected, "IsValidUtf8 mismatch for " + label)
+
+	// IsValidUtf8Slice must agree both on the exact range and when surrounded by padding.
+	t.Assert(IsValidUtf8Slice(data, 0, data.Len()) == expected, "IsValidUtf8Slice mismatch for " + label)
+	let padded: List[U8] = [0x41u8]
+	var i: I64 = 0
+	for i < data.Len() {
+		padded.Push(data[i])
+		i += 1
+	}
+	padded.Push(0x42u8)
+	t.Assert(IsValidUtf8Slice(padded, 1, 1 + data.Len()) == expected, "IsValidUtf8Slice padded mismatch for " + label)
+}
+
+@Test
+fun TestUtf8ValidationEdgeCases(t: ^testing.Test) {
+	// Valid ASCII and multi-byte boundary scalar values (RFC 3629).
+	CheckUtf8Case(t, "empty", [], true)
+	CheckUtf8Case(t, "ascii", [0x48u8, 0x65u8, 0x6Cu8, 0x6Cu8, 0x6Fu8], true)
+	CheckUtf8Case(t, "nul", [0x00u8], true)
+	CheckUtf8Case(t, "2-byte-min", [0xC2u8, 0x80u8], true)
+	CheckUtf8Case(t, "2-byte-max", [0xDFu8, 0xBFu8], true)
+	CheckUtf8Case(t, "3-byte-min", [0xE0u8, 0xA0u8, 0x80u8], true)
+	CheckUtf8Case(t, "before-surrogate", [0xEDu8, 0x9Fu8, 0xBFu8], true)
+	CheckUtf8Case(t, "after-surrogate", [0xEEu8, 0x80u8, 0x80u8], true)
+	CheckUtf8Case(t, "3-byte-max", [0xEFu8, 0xBFu8, 0xBFu8], true)
+	CheckUtf8Case(t, "4-byte-min", [0xF0u8, 0x90u8, 0x80u8, 0x80u8], true)
+	CheckUtf8Case(t, "4-byte-max", [0xF4u8, 0x8Fu8, 0xBFu8, 0xBFu8], true)
+	CheckUtf8Case(t, "mixed", [0x41u8, 0xC3u8, 0xA9u8, 0xE2u8, 0x82u8, 0xACu8, 0xF0u8, 0x9Fu8, 0x98u8, 0x80u8], true)
+
+	// Invalid leading/continuation bytes and 5/6-byte forms.
+	CheckUtf8Case(t, "lone-continuation", [0x80u8], false)
+	CheckUtf8Case(t, "continuation-bf", [0xBFu8], false)
+	CheckUtf8Case(t, "c0-byte", [0xC0u8, 0x80u8], false)
+	CheckUtf8Case(t, "c1-byte", [0xC1u8, 0xBFu8], false)
+	CheckUtf8Case(t, "f5-byte", [0xF5u8, 0x80u8, 0x80u8, 0x80u8], false)
+	CheckUtf8Case(t, "fe-byte", [0xFEu8], false)
+	CheckUtf8Case(t, "ff-byte", [0xFFu8], false)
+
+	// Overlong encodings.
+	CheckUtf8Case(t, "overlong-2", [0xC0u8, 0xAFu8], false)
+	CheckUtf8Case(t, "overlong-3-e0", [0xE0u8, 0x80u8, 0xAFu8], false)
+	CheckUtf8Case(t, "overlong-3-e0-9f", [0xE0u8, 0x9Fu8, 0xBFu8], false)
+	CheckUtf8Case(t, "overlong-4-f0", [0xF0u8, 0x80u8, 0x80u8, 0xAFu8], false)
+	CheckUtf8Case(t, "overlong-4-f0-8f", [0xF0u8, 0x8Fu8, 0xBFu8, 0xBFu8], false)
+
+	// UTF-16 surrogate code points are forbidden.
+	CheckUtf8Case(t, "surrogate-high", [0xEDu8, 0xA0u8, 0x80u8], false)
+	CheckUtf8Case(t, "surrogate-low", [0xEDu8, 0xBFu8, 0xBFu8], false)
+
+	// Above U+10FFFF.
+	CheckUtf8Case(t, "above-max", [0xF4u8, 0x90u8, 0x80u8, 0x80u8], false)
+
+	// Bad continuation bytes inside otherwise well-formed leads.
+	CheckUtf8Case(t, "bad-cont-2", [0xC2u8, 0x20u8], false)
+	CheckUtf8Case(t, "bad-cont-2-second", [0xC2u8], false)
+	CheckUtf8Case(t, "bad-cont-3", [0xE1u8, 0x80u8, 0x20u8], false)
+	CheckUtf8Case(t, "bad-cont-4", [0xF1u8, 0x80u8, 0x80u8, 0x20u8], false)
+	CheckUtf8Case(t, "bad-cont-ed", [0xEDu8, 0x9Fu8, 0x41u8], false)
+
+	// Truncated sequences at every length.
+	CheckUtf8Case(t, "truncated-2", [0xC2u8], false)
+	CheckUtf8Case(t, "truncated-3-one", [0xE1u8], false)
+	CheckUtf8Case(t, "truncated-3-two", [0xE1u8, 0x80u8], false)
+	CheckUtf8Case(t, "truncated-4-one", [0xF1u8], false)
+	CheckUtf8Case(t, "truncated-4-two", [0xF1u8, 0x80u8], false)
+	CheckUtf8Case(t, "truncated-4-three", [0xF1u8, 0x80u8, 0x80u8], false)
+
+	// Valid sequence followed by invalid/truncated tail.
+	CheckUtf8Case(t, "valid-then-invalid", [0x41u8, 0xC3u8, 0xA9u8, 0xE2u8, 0x82u8], false)
+
+	// Empty and inverted/empty ranges.
+	t.Assert(IsValidUtf8Slice([], 0, 0), "empty slice must be valid")
+	let bytes: List[U8] = [0x41u8, 0xC3u8, 0xA9u8]
+	t.Assert(IsValidUtf8Slice(bytes, 1, 3), "valid subrange must be valid")
+	t.Assert(IsValidUtf8Slice(bytes, 2, 2), "empty subrange must be valid")
+	t.Assert(!IsValidUtf8Slice(bytes, 1, 2), "truncated subrange must be invalid")
+}
+
 @Test
 fun TestMalformedTruncatedAndSecurityRejections(t: ^testing.Test) {
 	// MessagePack reserved 0xc1, empty, trailing, truncated headers & oversized claims, invalid UTF-8

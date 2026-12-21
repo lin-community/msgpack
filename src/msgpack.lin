@@ -2,6 +2,7 @@
 
 import core.math
 import std.json
+import std.strings
 
 const MAX_NESTING_DEPTH: I64 = 256
 const MAX_I64_AS_U64: U64 = 0x7FFFFFFFFFFFFFFFu64
@@ -470,56 +471,9 @@ pub fun IsValidUtf8Slice(data: List[U8], start: I64, endExclusive: I64) -> Bool 
 }
 
 /// Validates that `s` contains strictly well-formed RFC 3629 UTF-8 bytes without allocating.
+/// Delegates to `std.strings`'s `String.IsValidUtf8` (same RFC 3629 checks).
 pub fun IsValidUtf8(s: String) -> Bool {
-	let n = s.Len()
-	var i: I64 = 0
-	for i < n {
-		let b0 = s.ByteAt(i)
-		if b0 <= 0x7Fu8 {
-			i += 1
-			continue
-		}
-		if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
-			if i + 1 >= n { return false }
-			let b1 = s.ByteAt(i + 1)
-			if b1 & 0xC0u8 != 0x80u8 { return false }
-			i += 2
-			continue
-		}
-		if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
-			if i + 2 >= n { return false }
-			let b1 = s.ByteAt(i + 1)
-			let b2 = s.ByteAt(i + 2)
-			if b2 & 0xC0u8 != 0x80u8 { return false }
-			if b0 == 0xE0u8 {
-				if b1 < 0xA0u8 || b1 > 0xBFu8 { return false }
-			} else if b0 == 0xEDu8 {
-				if b1 < 0x80u8 || b1 > 0x9Fu8 { return false }
-			} else {
-				if b1 & 0xC0u8 != 0x80u8 { return false }
-			}
-			i += 3
-			continue
-		}
-		if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
-			if i + 3 >= n { return false }
-			let b1 = s.ByteAt(i + 1)
-			let b2 = s.ByteAt(i + 2)
-			let b3 = s.ByteAt(i + 3)
-			if b2 & 0xC0u8 != 0x80u8 || b3 & 0xC0u8 != 0x80u8 { return false }
-			if b0 == 0xF0u8 {
-				if b1 < 0x90u8 || b1 > 0xBFu8 { return false }
-			} else if b0 == 0xF4u8 {
-				if b1 < 0x80u8 || b1 > 0x8Fu8 { return false }
-			} else {
-				if b1 & 0xC0u8 != 0x80u8 { return false }
-			}
-			i += 4
-			continue
-		}
-		return false
-	}
-	true
+	s.IsValidUtf8()
 }
 
 // ============================================================================
