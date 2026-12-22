@@ -26,7 +26,7 @@ Zero third-party dependencies; pure Lin, with only the pure-Lin `lin-community/b
 
 ```toml
 [dependencies]
-"lin-community/msgpack" = "0.1.3"
+"lin-community/msgpack" = "0.1.5"
 ```
 
 ```bash
