@@ -13,7 +13,7 @@ Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with `std.jso
 
 零第三方依赖；纯 Lin，仅依赖 lin-community 纯 Lin 包（lin-community/bytes）。
 
-Zero third-party dependencies; pure Lin, with only the pure-Lin `lin-community/bytes` (`0.2.0`) package as a dependency. Public byte/string/hex/UTF-8 helpers (`StringToBytes`, `BytesToString`, `EqualBytes`, `HexEncodeBytes`, `HexDecodeBytes`, `IsValidUtf8Slice`, `IsValidUtf8`) delegate to `lin-community/bytes`. `EqualBytes` is not constant-time and must not be used for MAC, tag, or secret comparisons.
+Zero third-party dependencies; pure Lin, with only the pure-Lin `lin-community/bytes` (`0.3.1`) package as a dependency. Public byte/string/hex/UTF-8 helpers (`StringToBytes`, `BytesToString`, `EqualBytes`, `HexEncodeBytes`, `HexDecodeBytes`, `IsValidUtf8Slice`, `IsValidUtf8`) delegate to `lin-community/bytes`. `EqualBytes` is not constant-time and must not be used for MAC, tag, or secret comparisons.
 
 ## Performance Notes
 
@@ -33,7 +33,7 @@ Zero third-party dependencies; pure Lin, with only the pure-Lin `lin-community/b
 lin fetch
 ```
 
-Verified with Lin `0.20.0`; `lin fetch` also resolves the pure-Lin `lin-community/bytes 0.2.0` dependency.
+Verified with Lin `0.20.2`; `lin fetch` also resolves the pure-Lin `lin-community/bytes 0.3.1` dependency.
 
 ## Usage
 
