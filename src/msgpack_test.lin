@@ -576,8 +576,14 @@ fun TestCborRfc8949AppendixAVectors(t: ^testing.Test) {
 @Test
 fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	// 1. std.json.JsonValue <-> Value <-> MessagePack <-> CBOR <-> std.json.JsonValue
-	let parsedStd = json.JsonValue.Parse("{\"service\":\"lin-rpc\",\"version\":1,\"active\":true,\"nothing\":null,\"ports\":[8080,-1,0]}")
-	let vFromStd = FromJsonValue(*parsedStd)
+	let parsedStd = match json.JsonValue.Parse("{\"service\":\"lin-rpc\",\"version\":1,\"active\":true,\"nothing\":null,\"ports\":[8080,-1,0]}") {
+		.Ok(j) => j
+		.Err(e) => {
+			t.Fail("json parse failed: " + e.ToString())
+			json.JsonValue.Null
+		}
+	}
+	let vFromStd = FromJsonValue(parsedStd)
 	t.Assert(vFromStd.Get("service") != .None, "service field present")
 
 	let mpBytes = MustEncode(t, vFromStd)
@@ -594,7 +600,7 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 		}
 	}
 
-	t.Equal(backToStd.Stringify(), "{\"service\":\"lin-rpc\",\"version\":1,\"active\":true,\"nothing\":null,\"ports\":[8080,-1,0]}")
+	t.Equal(backToStd.StringifyWith(json.StringifyOptions{ sortKeys: true }), "{\"active\":true,\"nothing\":null,\"ports\":[8080,-1,0],\"service\":\"lin-rpc\",\"version\":1}")
 
 	// 2. Full RFC 8259 JSON text (with floats, U64_MAX, I64_MIN, unicode surrogate escapes) <-> MsgPack <-> CBOR <-> JSON
 	let richJson = "{\"id\":42,\"max_u64\":18446744073709551615,\"min_i64\":-9223372036854775808,\"pi\":3.25,\"neg_half\":-0.5,\"emoji\":\"rocket \\uD83D\\uDE80\",\"ctrl\":\"a\\nb\\tc\\\"\\\\\",\"items\":[true,false,null,1.5]}"
@@ -957,8 +963,14 @@ fun TestReadmeExampleCborSequenceAndNestingDepth(t: ^testing.Test) {
 @Test
 fun TestStdJsonFloatBridgeAmplificationBoundariesAndTruncationSweep(t: ^testing.Test) {
 	// 1. std.json.JsonValue.Float round-trip through FromJsonValue / ToJsonValue
-	let jWithFloat = json.JsonValue.Parse("{\"pi\":3.14159,\"neg\":-0.25,\"i\":42}")
-	let vFloat = FromJsonValue(*jWithFloat)
+	let jWithFloat = match json.JsonValue.Parse("{\"pi\":3.14159,\"neg\":-0.25,\"i\":42}") {
+		.Ok(j) => j
+		.Err(e) => {
+			t.Fail("json parse failed: " + e.ToString())
+			json.JsonValue.Null
+		}
+	}
+	let vFloat = FromJsonValue(jWithFloat)
 	if let .Some(piVal) = vFloat.Get("pi") {
 		if let .Some(f) = piVal.AsFloat() {
 			t.Assert(math.Abs(f - 3.14159) < 0.000001)

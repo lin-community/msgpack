@@ -1620,14 +1620,14 @@ pub fun FromJsonValue(j: json.JsonValue) -> Value {
 		.Arr(items) => {
 			let out: List[Value] = []
 			for item in items {
-				out.Push(FromJsonValue(*item))
+				out.Push(FromJsonValue(item))
 			}
 			Value.Array(out)
 		}
 		.Obj(entries) => {
 			let out: List[struct(Value, Value)] = []
-			for e in entries {
-				out.Push(.(Value.Str(e.key), FromJsonValue(*e.val)))
+			for k, v in entries {
+				out.Push(.(Value.Str(k), FromJsonValue(v)))
 			}
 			Value.Map(out)
 		}
@@ -1664,22 +1664,22 @@ pub fun ToJsonValue(v: Value) -> json.JsonValue ! String {
 		}
 		.Str(s) => .Ok(json.JsonValue.Str(s))
 		.Array(items) => {
-			let out: List[^json.JsonValue] = []
+			let out: List[json.JsonValue] = []
 			for item in items {
 				let jv = try ToJsonValue(item)
-				out.Push(box jv)
+				out.Push(jv)
 			}
 			.Ok(json.JsonValue.Arr(out))
 		}
 		.Map(entries) => {
-			let out: List[json.JsonEntry] = []
+			let out: Map[String, json.JsonValue] = Map[String, json.JsonValue].New()
 			for pair in entries {
 				let keyStr = match pair.0.UnwrapTags() {
 					.Str(k) => k
 					_ => return .Err("msgpack: JSON object keys must be strings")
 				}
 				let jv = try ToJsonValue(pair.1)
-				out.Push(json.JsonEntry{ key: keyStr; val: box jv })
+				out.Set(keyStr, jv)
 			}
 			.Ok(json.JsonValue.Obj(out))
 		}
