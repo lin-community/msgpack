@@ -1,0 +1,115 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BenchPatternBytes(count: I64) -> List[U8] {
+	let out: List[U8] = List[U8].WithCapacity(count)
+	var i: I64 = 0
+	for i < count {
+		out.Push((i * 31 + 17 & 0xFF) as U8)
+		i += 1
+	}
+	out
+}
+
+fun BenchRepeatedByteString(ch: U8, count: I64) -> String {
+	var sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < count {
+		sb.AppendByte(ch)
+		i += 1
+	}
+	sb.Build()
+}
+
+@Bench
+fun BenchMsgpackAndCbor(b: ^testing.Bench) {
+	let items: List[Value] = []
+	var i: I64 = 0
+	for i < 64 {
+		items.Push(FromStringMap([.("id", Value.Int(i)), .("name", Value.Str("service-node-alpha")), .("active", Value.Bool(i % 2 == 0)), .("score", Value.Float(99.25)), .("payload", Value.Bin([0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8]))]))
+		i += 1
+	}
+	let doc = Value.Array(items)
+	let mpWire: List[U8] = match Encode(doc) {
+		.Ok(w) => w
+		.Err(_) => []
+	}
+	let cborWire: List[U8] = match EncodeCbor(doc) {
+		.Ok(w) => w
+		.Err(_) => []
+	}
+
+	b.Run("msgpack_encode", (sb) => {
+		sb.SetBytes(mpWire.Len())
+		sb.Iter(() => {
+			match Encode(doc) {
+
+				.Ok(w) => sb.Keep(w.Len())
+				.Err(_) => {}
+			}
+		})
+	})
+
+	b.Run("msgpack_decode", (sb) => {
+		sb.SetBytes(mpWire.Len())
+		sb.Iter(() => {
+			match Decode(mpWire) {
+
+				.Ok(v) => sb.Keep(v.Len())
+				.Err(_) => {}
+			}
+		})
+	})
+
+	b.Run("cbor_encode", (sb) => {
+		sb.SetBytes(cborWire.Len())
+		sb.Iter(() => {
+			match EncodeCbor(doc) {
+
+				.Ok(w) => sb.Keep(w.Len())
+				.Err(_) => {}
+			}
+		})
+	})
+
+	b.Run("cbor_decode", (sb) => {
+		sb.SetBytes(cborWire.Len())
+		sb.Iter(() => {
+			match DecodeCbor(cborWire) {
+
+				.Ok(v) => sb.Keep(v.Len())
+				.Err(_) => {}
+			}
+		})
+	})
+}
+
+@Bench
+fun BenchBulkBinAndStrEncodeDecode(b: ^testing.Bench) {
+	let raw = BenchPatternBytes(4096)
+	let text = BenchRepeatedByteString(b'q', 4096)
+	let doc = FromStringMap([.("bin", Value.Bin(raw)), .("str", Value.Str(text))])
+	let wire: List[U8] = match Encode(doc) {
+		.Ok(w) => w
+		.Err(_) => []
+	}
+	b.Run("encode_4k_bin_str", (sb) => {
+		sb.SetBytes(wire.Len())
+		sb.Iter(() => {
+			match Encode(doc) {
+				.Ok(w) => sb.Keep(w.Len())
+				.Err(_) => {}
+			}
+		})
+	})
+	b.Run("decode_4k_bin_str", (sb) => {
+		sb.SetBytes(wire.Len())
+		sb.Iter(() => {
+			match Decode(wire) {
+				.Ok(v) => sb.Keep(v.Len())
+				.Err(_) => {}
+			}
+		})
+	})
+}

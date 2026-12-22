@@ -57,6 +57,9 @@ const CBOR_FLOAT32: U8 = 0xFAu8
 const CBOR_FLOAT64: U8 = 0xFBu8
 const CBOR_BREAK: U8 = 0xFFu8
 
+// Static read-only lookup table placed in `.rodata` (zero heap allocation, `@NoGC` safe).
+const JSON_HEX_DIGITS: Slice[U8] = b"0123456789abcdef"
+
 /// Dynamically typed binary value shared across MessagePack, RFC 8949 CBOR, and JSON bridges.
 pub enum Value {
 	Nil
@@ -78,6 +81,7 @@ pub enum Value {
 // ============================================================================
 
 /// Reinterprets an IEEE-754 `F64` as its raw 64-bit unsigned integer bit pattern.
+@NoGC
 pub fun F64ToBits(v: F64) -> U64 {
 	unsafe {
 		var f: F64 = v
@@ -86,6 +90,7 @@ pub fun F64ToBits(v: F64) -> U64 {
 }
 
 /// Reinterprets a raw 64-bit unsigned integer bit pattern as an IEEE-754 `F64`.
+@NoGC
 pub fun F64FromBits(bits: U64) -> F64 {
 	unsafe {
 		var b: U64 = bits
@@ -94,6 +99,7 @@ pub fun F64FromBits(bits: U64) -> F64 {
 }
 
 /// Reinterprets an IEEE-754 `F32` as its raw 32-bit unsigned integer bit pattern.
+@NoGC
 pub fun F32ToBits(v: F32) -> U32 {
 	unsafe {
 		var f: F32 = v
@@ -102,6 +108,7 @@ pub fun F32ToBits(v: F32) -> U32 {
 }
 
 /// Reinterprets a raw 32-bit unsigned integer bit pattern as an IEEE-754 `F32`.
+@NoGC
 pub fun F32FromBits(bits: U32) -> F32 {
 	unsafe {
 		var b: U32 = bits
@@ -110,6 +117,7 @@ pub fun F32FromBits(bits: U32) -> F32 {
 }
 
 /// Converts a 16-bit IEEE-754 binary16 (half-precision) bit pattern into an exact `F64`.
+@NoGC
 pub fun DecodeFloat16Bits(half: U16) -> F64 {
 	let h = half as U64
 	let sign64 = (h >> 15u64 & 1u64) << 63u64
@@ -139,6 +147,7 @@ pub fun DecodeFloat16Bits(half: U16) -> F64 {
 }
 
 /// Converts a 32-bit IEEE-754 binary32 (single-precision) bit pattern into an exact `F64`.
+@NoGC
 pub fun DecodeFloat32Bits(bits32: U32) -> F64 {
 	let b = bits32 as U64
 	let sign64 = (b >> 31u64 & 1u64) << 63u64
@@ -167,18 +176,21 @@ pub fun DecodeFloat32Bits(bits32: U32) -> F64 {
 	F64FromBits(sign64 | e64 << 52u64 | m64)
 }
 
+@NoGC
 fun IsNanBits64(bits64: U64) -> Bool {
 	let exp = bits64 >> 52u64 & 0x7FFu64
 	let mant = bits64 & 0xFFFFFFFFFFFFFu64
 	exp == 0x7FFu64 && mant != 0u64
 }
 
+@NoGC
 fun IsInfiniteBits64(bits64: U64) -> Bool {
 	let exp = bits64 >> 52u64 & 0x7FFu64
 	let mant = bits64 & 0xFFFFFFFFFFFFFu64
 	exp == 0x7FFu64 && mant == 0u64
 }
 
+@NoGC
 fun TryF64BitsToF16Exact(bits64: U64) -> ?U16 {
 	if IsNanBits64(bits64) { return .Some(0x7E00u16) }
 	let sign16 = (bits64 >> 63u64 & 1u64) << 15u64
@@ -217,6 +229,7 @@ fun TryF64BitsToF16Exact(bits64: U64) -> ?U16 {
 	}
 }
 
+@NoGC
 fun TryF64BitsToF32Exact(bits64: U64) -> ?U32 {
 	if IsNanBits64(bits64) { return .Some(0x7FC00000u32) }
 	let sign32 = (bits64 >> 63u64 & 1u64) << 31u64
@@ -269,11 +282,11 @@ pub fun BytesToString(bytes: List[U8]) -> String {
 	byteutil.ToStringBytes(bytes)
 }
 
-/// Returns `true` if `a` and `b` have identical byte length and contents via `byteutil.EqualBytes`.
+/// Returns `true` if `a` and `b` have identical byte length and contents using native `Slice[U8]` equality.
 ///
 /// Not constant-time: do not use for MAC, tag, or secret comparisons.
 pub fun EqualBytes(a: List[U8], b: List[U8]) -> Bool {
-	byteutil.EqualBytes(a, b)
+	a.AsSlice() == b.AsSlice()
 }
 
 /// Encodes `bytes` as a lowercase hexadecimal string via `byteutil.BytesToHex`.
@@ -281,24 +294,52 @@ pub fun HexEncodeBytes(bytes: List[U8]) -> String {
 	byteutil.BytesToHex(bytes)
 }
 
-/// Decodes a hexadecimal string (ignoring optional ASCII spaces) into a `List[U8]`.
+@NoGC
+fun HexNibbleValue(b: U8) -> I64 {
+	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
+	if b >= b'a' && b <= b'f' { return (b - b'a') as I64 + 10 }
+	if b >= b'A' && b <= b'F' { return (b - b'A') as I64 + 10 }
+	-1
+}
+
+@NoGC
+fun IsHexWhitespace(b: U8) -> Bool {
+	b == b' ' || b == b'\t' || b == b'\n' || b == b'\r'
+}
+
+/// Decodes a hexadecimal string (ignoring optional ASCII whitespace) into a `List[U8]`.
 ///
-/// Delegates decoding to `byteutil.HexToBytes` while preserving msgpack's error strings.
+/// Decodes directly from the `String`'s bytes without intermediate `List[U8] <-> String`
+/// conversion; odd significant length and non-hex input map to msgpack's error strings.
 pub fun HexDecodeBytes(hexStr: String) -> List[U8] ! String {
-	let clean: List[U8] = List[U8].WithCapacity(hexStr.Len())
+	let n = hexStr.Len()
+	var significant: I64 = 0
 	var i: I64 = 0
-	for i < hexStr.Len() {
-		let b = hexStr.ByteAt(i)
-		if b != b' ' && b != b'\t' && b != b'\n' && b != b'\r' {
-			clean.Push(b)
+	for i < n {
+		if !IsHexWhitespace(hexStr.ByteAt(i)) {
+			significant += 1
 		}
 		i += 1
 	}
-	if clean.Len() % 2 != 0 { return .Err("msgpack: odd hex string length") }
-	match byteutil.HexToBytes(byteutil.ToStringBytes(clean)) {
-		.Ok(out) => .Ok(out)
-		.Err(_) => .Err("msgpack: invalid hex digit")
+	if significant % 2 != 0 { return .Err("msgpack: odd hex string length") }
+	let out: List[U8] = List[U8].WithCapacity(significant / 2)
+	var high: I64 = -1
+	i = 0
+	for i < n {
+		let b = hexStr.ByteAt(i)
+		if !IsHexWhitespace(b) {
+			let nibble = HexNibbleValue(b)
+			if nibble < 0 { return .Err("msgpack: invalid hex digit") }
+			if high < 0 {
+				high = nibble
+			} else {
+				out.Push((high << 4 | nibble) as U8)
+				high = -1
+			}
+		}
+		i += 1
 	}
+	.Ok(out)
 }
 
 fun WriteBeU16(out: List[U8], v: U16) {
@@ -324,6 +365,10 @@ fun WriteBeU64(out: List[U8], v: U64) {
 	out.Push((v & 0xFFu64) as U8)
 }
 
+// Hot-loop big-endian readers: reviewed against `core.bits.ReadU{16,32,64}BE` (which are
+// `@Inline` but re-check bounds and wrap results in `?T`). Callers already perform exact
+// bounds checks, so keeping the unchecked local loads avoids per-scalar `Slice[U8]` +
+// `Option` matching overhead; benchmarked faster on Lin 0.20.0 decode paths.
 fun ReadBeU16(data: List[U8], pos: I64) -> U16 {
 	let b0 = data[pos] as U16
 	let b1 = data[pos + 1] as U16
@@ -1651,7 +1696,9 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 		let rem = (data.Len() - arg.1) as U64
 		if arg.0 > rem { return .Err("cbor: truncated byte string") }
 		let endPos = arg.1 + arg.0 as I64
-		return .Ok(.(Value.Bin(byteutil.SliceBytes(data, arg.1, endPos)), endPos))
+		let payload: List[U8] = List[U8].WithCapacity(arg.0 as I64)
+		payload.AppendSlice(data[arg.1..endPos])
+		return .Ok(.(Value.Bin(payload), endPos))
 	}
 
 	// Major type 3: UTF-8 text string (definite or indefinite 0x7f ... 0xff)
@@ -1698,7 +1745,7 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 		if !byteutil.IsValidUtf8Range(data, arg.1, endPos) {
 			return .Err("cbor: invalid UTF-8 in text string")
 		}
-		return .Ok(.(Value.Str(byteutil.ToStringBytesRange(data, arg.1, endPos)), endPos))
+		return .Ok(.(Value.Str(String.FromBytes(data[arg.1..endPos])), endPos))
 	}
 
 	// Major type 4: array (definite or indefinite 0x9f ... 0xff)
@@ -1842,14 +1889,14 @@ pub fun FromJsonValue(j: json.JsonValue) -> Value {
 		.Arr(items) => {
 			let out: List[Value] = List[Value].WithCapacity(items.Len())
 			for item in items {
-				out.Push(FromJsonValue(*item))
+				out.Push(FromJsonValue(item))
 			}
 			Value.Array(out)
 		}
 		.Obj(entries) => {
 			let out: List[struct(Value, Value)] = List[struct(Value, Value)].WithCapacity(entries.Len())
-			for e in entries {
-				out.Push(.(Value.Str(e.key), FromJsonValue(*e.val)))
+			for k, val in entries {
+				out.Push(.(Value.Str(k), FromJsonValue(val)))
 			}
 			Value.Map(out)
 		}
@@ -1886,22 +1933,24 @@ pub fun ToJsonValue(v: Value) -> json.JsonValue ! String {
 		}
 		.Str(s) => .Ok(json.JsonValue.Str(s))
 		.Array(items) => {
-			let out: List[^json.JsonValue] = List[^json.JsonValue].WithCapacity(items.Len())
+			let out: List[json.JsonValue] = List[json.JsonValue].WithCapacity(items.Len())
 			for item in items {
-				let jv = try ToJsonValue(item)
-				out.Push(box jv)
+				out.Push(try ToJsonValue(item))
 			}
 			.Ok(json.JsonValue.Arr(out))
 		}
 		.Map(entries) => {
-			let out: List[json.JsonEntry] = List[json.JsonEntry].WithCapacity(entries.Len())
+			let out: Map[String, json.JsonValue] = Map[String, json.JsonValue].WithCapacity(entries.Len())
 			for pair in entries {
 				let keyStr = match pair.0.UnwrapTags() {
 					.Str(k) => k
 					_ => return .Err("msgpack: JSON object keys must be strings")
 				}
+				if out.Has(keyStr) {
+					return .Err("msgpack: duplicate object key \"" + keyStr + "\" cannot convert to std.json.JsonValue")
+				}
 				let jv = try ToJsonValue(pair.1)
-				out.Push(json.JsonEntry{ key: keyStr; val: box jv })
+				out.Set(keyStr, jv)
 			}
 			.Ok(json.JsonValue.Obj(out))
 		}
@@ -1912,7 +1961,6 @@ pub fun ToJsonValue(v: Value) -> json.JsonValue ! String {
 }
 
 fun AppendEscapedJsonString(sb: StringBuilder, s: String) {
-	let hex = "0123456789abcdef"
 	sb.AppendByte(b'"')
 	let n = s.Len()
 	var segStart: I64 = 0
@@ -1940,8 +1988,8 @@ fun AppendEscapedJsonString(sb: StringBuilder, s: String) {
 			} else {
 				let v = b as I64
 				sb.Append("\\u00")
-				sb.AppendByte(hex.ByteAt(v >> 4 & 15))
-				sb.AppendByte(hex.ByteAt(v & 15))
+				sb.AppendByte(JSON_HEX_DIGITS[v >> 4 & 15])
+				sb.AppendByte(JSON_HEX_DIGITS[v & 15])
 			}
 			segStart = i + 1
 		}
@@ -2448,6 +2496,7 @@ def StrictJsonReader {
 		if b == b'{' {
 			self.pos += 1
 			let entries: List[struct(Value, Value)] = []
+			let seenKeys: Set[String] = Set[String].New()
 			self.SkipWs()
 			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'}' {
 				self.pos += 1
@@ -2456,6 +2505,10 @@ def StrictJsonReader {
 			for true {
 				self.SkipWs()
 				let key = try self.ParseStringRaw()
+				if seenKeys.Has(key) {
+					return .Err("json: duplicate key \"" + key + "\" in object")
+				}
+				seenKeys.Add(key)
 				self.SkipWs()
 				if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b':' {
 					return .Err("json: expected ':' after object key")

@@ -7,7 +7,7 @@ Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with `std.jso
 - **Unified Binary Data Model (`Value`)**: `Nil`, `Bool`, `Int(I64)`, `Uint(U64)`, `Float(F64)`, `Str(String)`, `Bin(List[U8])`, `Array(List[Value])`, `Map(List[struct(Value, Value)])`, MessagePack `Ext(I8, List[U8])` (including 32/64/96-bit `Timestamp` `ext -1`), and CBOR `Tag(U64, ^Value)` / `Simple(U8)`, with string-keyed `Get(key)` and arbitrary-key `GetByKey(key)` lookups.
 - **Canonical MessagePack Codec (`Encode`, `Decode`, `DecodeAt`)**: shortest wire representation across fixint, `uint8..64`, `int8..64`, IEEE-754 big-endian `float32`/`float64`, `fixstr`/`str8..32`, `bin8..32`, `fixarray`/`array16..32`, `fixmap`/`map16..32`, `fixext1..16`/`ext8..32`, and multi-message streaming via `DecodeAt`, with strict UTF-8, truncation, trailing-byte, and reserved `0xc1` validation.
 - **RFC 8949 CBOR Codec (`EncodeCbor`, `DecodeCbor`, `DecodeCborAt`)**: Major types 0..7 including preferred shortest integer and IEEE-754 `float16` (`0xf9`) / `float32` (`0xfa`) / `float64` (`0xfb`) encoding & decoding, semantic tags (major 6), and indefinite-length byte strings, text strings, arrays, and maps (`0x5f`/`0x7f`/`0x9f`/`0xbf` ... `0xff`).
-- **`std.json` & RFC 8259 JSON Bridge**: `ToJsonValue`, `FromJsonValue`, `JsonToMsgpack`, `MsgpackToJson`, `JsonToCbor`, and `CborToJson`.
+- **`std.json` & RFC 8259 JSON Bridge**: `ToJsonValue`, `FromJsonValue`, `JsonToMsgpack`, `MsgpackToJson`, `JsonToCbor`, and `CborToJson`. On Lin `0.20.0`, `FromJsonValue` reads the value-type `std.json.JsonValue`/`Map[String, JsonValue]` model without pointer boxing, and `ToJsonValue` produces the same value-type model. Strict JSON parsing rejects duplicate keys, malformed syntax, unpaired surrogates, and depth beyond 256.
 
 ## Dependencies
 
@@ -17,8 +17,10 @@ Zero third-party dependencies; pure Lin, with only the pure-Lin `lin-community/b
 
 ## Performance Notes
 
-- Canonical MessagePack/CBOR encoders append scalar headers directly and copy `bin`/`str`/`ext` payloads through `bytes.AppendList`/`bytes.AppendString`; decoders slice results through `bytes.SliceBytes`/`bytes.ToStringBytesRange`. Big-endian scalar read/write helpers remain local unchecked hot-loop helpers (`WriteBeU*`/`ReadBeU*`). Because current `std.prelude.List[T]` exposes no reserve/preallocation or bulk-append API, these payload helpers still copy one byte at a time via `List.Push` (tracked in workspace `LIN_ISSUES.md` `ISSUE-019`).
-- Wire compatibility, strict validation, and boundary behavior are covered by the test suite and `@Bench` benchmarks (`lin bench .`); helpers can switch to bulk copy internally later without changing the public API.
+- Canonical MessagePack/CBOR encoders compute an exact wire-size estimate and preallocate/`Reserve` output buffers, append scalar headers directly, and copy `bin`/`str`/`ext` payloads in bulk via `AppendSlice`/`AppendAll`; `Encode` stays at ~2 allocations for composite documents.
+- CBOR definite-length byte and text decoders bulk-copy through preallocated `List[U8].WithCapacity` / `String.FromBytes(data[a..b])` instead of byte-by-byte builder loops. `HexDecodeBytes` decodes whitespace-tolerant hex directly from the input `String` without an intermediate `List[U8] <-> String` round-trip.
+- Key big-endian scalar readers are benchmark-reviewed against `core.bits.ReadU{16,32,64}BE` under Lin `0.20.0`; the unchecked local hot-loop readers are retained because the `Slice[U8]` + `?T` wrapper path measured slower on decode benchmarks. Pure IEEE-754/scalar kernels are `@NoGC`. Byte equality uses native `Slice[U8]` comparison, and JSON object keys are checked for duplicates in both the strict RFC 8259 parser and the `std.json` value bridge.
+- Wire compatibility, strict validation, and boundary behavior are covered by the test suite; `@Bench` benchmarks live in `src/msgpack_bench_test.lin` and run via `lin bench .`.
 
 ## Installation
 
@@ -31,7 +33,7 @@ Zero third-party dependencies; pure Lin, with only the pure-Lin `lin-community/b
 lin fetch
 ```
 
-Requires Lin `>=0.19.2`; `lin fetch` also resolves the pure-Lin `lin-community/bytes 0.2.0` dependency.
+Verified with Lin `0.20.0`; `lin fetch` also resolves the pure-Lin `lin-community/bytes 0.2.0` dependency.
 
 ## Usage
 
