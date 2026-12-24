@@ -118,9 +118,9 @@ fun EncodeMsgpackInt(out: List[U8], n: I64) {
 	}
 }
 
-fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
+fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! MsgpackError {
 	if depth > MAX_NESTING_DEPTH {
-		return .Err("msgpack: maximum nesting depth exceeded")
+		return .Err(MsgpackError.New(.LimitExceeded, "msgpack: maximum nesting depth exceeded"))
 	}
 	match v {
 		.Nil => out.Push(MP_NIL)
@@ -134,7 +134,7 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 		.Str(s) => {
 			let n = s.Len()
 			if n > MAX_U32_AS_I64 {
-				return .Err("msgpack: string exceeds 32-bit byte length limit")
+				return .Err(MsgpackError.New(.LimitExceeded, "msgpack: string exceeds 32-bit byte length limit"))
 			}
 			if n <= 31 {
 				out.Push((0xA0 | n) as U8)
@@ -153,7 +153,7 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 		.Bin(data) => {
 			let n = data.Len()
 			if n > MAX_U32_AS_I64 {
-				return .Err("msgpack: binary payload exceeds 32-bit byte length limit")
+				return .Err(MsgpackError.New(.LimitExceeded, "msgpack: binary payload exceeds 32-bit byte length limit"))
 			}
 			if n <= 255 {
 				out.Push(MP_BIN8)
@@ -170,7 +170,7 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 		.Array(items) => {
 			let n = items.Len()
 			if n > MAX_U32_AS_I64 {
-				return .Err("msgpack: array exceeds 32-bit element limit")
+				return .Err(MsgpackError.New(.LimitExceeded, "msgpack: array exceeds 32-bit element limit"))
 			}
 			if n <= 15 {
 				out.Push((0x90 | n) as U8)
@@ -187,7 +187,9 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 		}
 		.Map(entries) => {
 			let n = entries.Len()
-			if n > MAX_U32_AS_I64 { return .Err("msgpack: map exceeds 32-bit entry limit") }
+			if n > MAX_U32_AS_I64 {
+				return .Err(MsgpackError.New(.LimitExceeded, "msgpack: map exceeds 32-bit entry limit"))
+			}
 			if n <= 15 {
 				out.Push((0x80 | n) as U8)
 			} else if n <= 65535 {
@@ -205,7 +207,7 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 		.Ext(extType, payload) => {
 			let n = payload.Len()
 			if n > MAX_U32_AS_I64 {
-				return .Err("msgpack: ext payload exceeds 32-bit byte length limit")
+				return .Err(MsgpackError.New(.LimitExceeded, "msgpack: ext payload exceeds 32-bit byte length limit"))
 			}
 			let tByte = extType as U8
 			if n == 1 {
@@ -239,17 +241,17 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 			out.AppendAll(payload)
 		}
 		.Tag(_, _) => {
-			return .Err("msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first")
+			return .Err(MsgpackError.New(.Unsupported, "msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first"))
 		}
 		.Simple(_) => {
-			return .Err("msgpack: CBOR Simple value cannot be encoded as MessagePack")
+			return .Err(MsgpackError.New(.Unsupported, "msgpack: CBOR Simple value cannot be encoded as MessagePack"))
 		}
 	}
 	.Ok(true)
 }
 
 /// Appends compact canonical MessagePack wire bytes for `v` into `out`.
-pub fun EncodeInto(out: List[U8], v: Value) -> Unit ! String {
+pub fun EncodeInto(out: List[U8], v: Value) -> Unit ! MsgpackError {
 	let estimated = EstimateMsgpackSize(v, 0)
 	if estimated > 0 {
 		out.Reserve(estimated)
@@ -259,7 +261,7 @@ pub fun EncodeInto(out: List[U8], v: Value) -> Unit ! String {
 }
 
 /// Serializes `v` into compact canonical MessagePack wire bytes.
-pub fun Encode(v: Value) -> List[U8] ! String {
+pub fun Encode(v: Value) -> List[U8] ! MsgpackError {
 	let estimated = EstimateMsgpackSize(v, 0)
 	var out: List[U8] = List[U8].WithCapacity(estimated)
 	_ = try EncodeMsgpackInto(out, v, 0)
@@ -274,21 +276,21 @@ pub fun EncodeFloat32(f: F32) -> List[U8] {
 	out
 }
 
-fun DecodeMsgpackStr(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! String {
+fun DecodeMsgpackStr(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! MsgpackError {
 	if byteLen < 0 || byteLen > data.Len() - pos {
-		return .Err("msgpack: truncated string payload")
+		return .Err(MsgpackError.New(.Parse, "msgpack: truncated string payload"))
 	}
 	if byteLen == 0 { return .Ok(.(Value.Str(""), pos)) }
 	let endPos = pos + byteLen
 	if !byteutil.IsValidUtf8Range(data, pos, endPos) {
-		return .Err("msgpack: invalid UTF-8 in string")
+		return .Err(MsgpackError.New(.Parse, "msgpack: invalid UTF-8 in string"))
 	}
 	.Ok(.(Value.Str(String.FromBytes(data[pos..endPos])), endPos))
 }
 
-fun DecodeMsgpackBin(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! String {
+fun DecodeMsgpackBin(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! MsgpackError {
 	if byteLen < 0 || byteLen > data.Len() - pos {
-		return .Err("msgpack: truncated binary payload")
+		return .Err(MsgpackError.New(.Parse, "msgpack: truncated binary payload"))
 	}
 	if byteLen == 0 {
 		let empty: List[U8] = []
@@ -300,12 +302,14 @@ fun DecodeMsgpackBin(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I6
 	.Ok(.(Value.Bin(out), endPos))
 }
 
-fun DecodeMsgpackExt(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! String {
-	if pos >= data.Len() { return .Err("msgpack: truncated ext type byte") }
+fun DecodeMsgpackExt(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I64) ! MsgpackError {
+	if pos >= data.Len() {
+		return .Err(MsgpackError.New(.Parse, "msgpack: truncated ext type byte"))
+	}
 	let extType = data[pos] as I8
 	let payloadStart = pos + 1
 	if byteLen < 0 || byteLen > data.Len() - payloadStart {
-		return .Err("msgpack: truncated ext payload")
+		return .Err(MsgpackError.New(.Parse, "msgpack: truncated ext payload"))
 	}
 	let endPos = payloadStart + byteLen
 	let out: List[U8] = List[U8].WithCapacity(byteLen)
@@ -313,12 +317,12 @@ fun DecodeMsgpackExt(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I6
 	.Ok(.(Value.Ext(extType, out), endPos))
 }
 
-fun DecodeMsgpackArray(data: List[U8], startPos: I64, count: I64, depth: I64) -> struct(Value, I64) ! String {
+fun DecodeMsgpackArray(data: List[U8], startPos: I64, count: I64, depth: I64) -> struct(Value, I64) ! MsgpackError {
 	if depth > MAX_NESTING_DEPTH {
-		return .Err("msgpack: maximum nesting depth exceeded")
+		return .Err(MsgpackError.New(.LimitExceeded, "msgpack: maximum nesting depth exceeded"))
 	}
 	if count < 0 || count > data.Len() - startPos {
-		return .Err("msgpack: truncated array payload")
+		return .Err(MsgpackError.New(.Parse, "msgpack: truncated array payload"))
 	}
 	let items: List[Value] = List[Value].WithCapacity(InitialContainerCapacity(count))
 	var pos = startPos
@@ -332,12 +336,12 @@ fun DecodeMsgpackArray(data: List[U8], startPos: I64, count: I64, depth: I64) ->
 	.Ok(.(Value.Array(items), pos))
 }
 
-fun DecodeMsgpackMap(data: List[U8], startPos: I64, count: I64, depth: I64) -> struct(Value, I64) ! String {
+fun DecodeMsgpackMap(data: List[U8], startPos: I64, count: I64, depth: I64) -> struct(Value, I64) ! MsgpackError {
 	if depth > MAX_NESTING_DEPTH {
-		return .Err("msgpack: maximum nesting depth exceeded")
+		return .Err(MsgpackError.New(.LimitExceeded, "msgpack: maximum nesting depth exceeded"))
 	}
 	if count < 0 || count > (data.Len() - startPos) / 2 {
-		return .Err("msgpack: truncated map payload")
+		return .Err(MsgpackError.New(.Parse, "msgpack: truncated map payload"))
 	}
 	let entries: List[struct(Value, Value)] = List[struct(Value, Value)].WithCapacity(InitialContainerCapacity(count))
 	var pos = startPos
@@ -352,12 +356,16 @@ fun DecodeMsgpackMap(data: List[U8], startPos: I64, count: I64, depth: I64) -> s
 	.Ok(.(Value.Map(entries), pos))
 }
 
-fun DecodeMsgpackAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, I64) ! String {
+fun DecodeMsgpackAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, I64) ! MsgpackError {
 	if depth > MAX_NESTING_DEPTH {
-		return .Err("msgpack: maximum nesting depth exceeded")
+		return .Err(MsgpackError.New(.LimitExceeded, "msgpack: maximum nesting depth exceeded"))
 	}
-	if offset < 0 { return .Err("msgpack: negative decode offset") }
-	if offset >= data.Len() { return .Err("msgpack: unexpected end of input") }
+	if offset < 0 {
+		return .Err(MsgpackError.New(.InvalidInput, "msgpack: negative decode offset"))
+	}
+	if offset >= data.Len() {
+		return .Err(MsgpackError.New(.Parse, "msgpack: unexpected end of input"))
+	}
 
 	let b = data[offset]
 	let next = offset + 1
@@ -380,65 +388,91 @@ fun DecodeMsgpackAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Valu
 	if b >= 0xE0u8 { return .Ok(.(Value.Int(b as I64 - 256), next)) }
 
 	if b == 0xC0u8 { return .Ok(.(Value.Nil, next)) }
-	if b == 0xC1u8 { return .Err("msgpack: encountered reserved format byte 0xc1") }
+	if b == 0xC1u8 {
+		return .Err(MsgpackError.New(.Parse, "msgpack: encountered reserved format byte 0xc1"))
+	}
 	if b == 0xC2u8 { return .Ok(.(Value.Bool(false), next)) }
 	if b == 0xC3u8 { return .Ok(.(Value.Bool(true), next)) }
 
 	// bin 8 / 16 / 32
 	if b == 0xC4u8 {
-		if next >= data.Len() { return .Err("msgpack: truncated bin8 header") }
+		if next >= data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated bin8 header"))
+		}
 		return DecodeMsgpackBin(data, next + 1, data[next] as I64)
 	}
 	if b == 0xC5u8 {
-		if next + 2 > data.Len() { return .Err("msgpack: truncated bin16 header") }
+		if next + 2 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated bin16 header"))
+		}
 		return DecodeMsgpackBin(data, next + 2, ReadBeU16(data, next) as I64)
 	}
 	if b == 0xC6u8 {
-		if next + 4 > data.Len() { return .Err("msgpack: truncated bin32 header") }
+		if next + 4 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated bin32 header"))
+		}
 		return DecodeMsgpackBin(data, next + 4, ReadBeU32(data, next) as I64)
 	}
 
 	// ext 8 / 16 / 32
 	if b == 0xC7u8 {
-		if next >= data.Len() { return .Err("msgpack: truncated ext8 header") }
+		if next >= data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated ext8 header"))
+		}
 		return DecodeMsgpackExt(data, next + 1, data[next] as I64)
 	}
 	if b == 0xC8u8 {
-		if next + 2 > data.Len() { return .Err("msgpack: truncated ext16 header") }
+		if next + 2 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated ext16 header"))
+		}
 		return DecodeMsgpackExt(data, next + 2, ReadBeU16(data, next) as I64)
 	}
 	if b == 0xC9u8 {
-		if next + 4 > data.Len() { return .Err("msgpack: truncated ext32 header") }
+		if next + 4 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated ext32 header"))
+		}
 		return DecodeMsgpackExt(data, next + 4, ReadBeU32(data, next) as I64)
 	}
 
 	// float 32 / 64
 	if b == 0xCAu8 {
-		if next + 4 > data.Len() { return .Err("msgpack: truncated float32") }
+		if next + 4 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated float32"))
+		}
 		let bits32 = ReadBeU32(data, next)
 		return .Ok(.(Value.Float(DecodeFloat32Bits(bits32)), next + 4))
 	}
 	if b == 0xCBu8 {
-		if next + 8 > data.Len() { return .Err("msgpack: truncated float64") }
+		if next + 8 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated float64"))
+		}
 		let bits64 = ReadBeU64(data, next)
 		return .Ok(.(Value.Float(F64FromBits(bits64)), next + 8))
 	}
 
 	// uint 8 / 16 / 32 / 64
 	if b == 0xCCu8 {
-		if next >= data.Len() { return .Err("msgpack: truncated uint8") }
+		if next >= data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint8"))
+		}
 		return .Ok(.(Value.Int(data[next] as I64), next + 1))
 	}
 	if b == 0xCDu8 {
-		if next + 2 > data.Len() { return .Err("msgpack: truncated uint16") }
+		if next + 2 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint16"))
+		}
 		return .Ok(.(Value.Int(ReadBeU16(data, next) as I64), next + 2))
 	}
 	if b == 0xCEu8 {
-		if next + 4 > data.Len() { return .Err("msgpack: truncated uint32") }
+		if next + 4 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint32"))
+		}
 		return .Ok(.(Value.Int(ReadBeU32(data, next) as I64), next + 4))
 	}
 	if b == 0xCFu8 {
-		if next + 8 > data.Len() { return .Err("msgpack: truncated uint64") }
+		if next + 8 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint64"))
+		}
 		let u = ReadBeU64(data, next)
 		if u <= MAX_I64_AS_U64 { return .Ok(.(Value.Int(u as I64), next + 8)) }
 		return .Ok(.(Value.Uint(u), next + 8))
@@ -446,25 +480,33 @@ fun DecodeMsgpackAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Valu
 
 	// int 8 / 16 / 32 / 64
 	if b == 0xD0u8 {
-		if next >= data.Len() { return .Err("msgpack: truncated int8") }
+		if next >= data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated int8"))
+		}
 		let raw = data[next] as I64
 		let signed = if raw >= 128 { raw - 256 } else { raw }
 		return .Ok(.(Value.Int(signed), next + 1))
 	}
 	if b == 0xD1u8 {
-		if next + 2 > data.Len() { return .Err("msgpack: truncated int16") }
+		if next + 2 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated int16"))
+		}
 		let raw = ReadBeU16(data, next) as I64
 		let signed = if raw >= 32768 { raw - 65536 } else { raw }
 		return .Ok(.(Value.Int(signed), next + 2))
 	}
 	if b == 0xD2u8 {
-		if next + 4 > data.Len() { return .Err("msgpack: truncated int32") }
+		if next + 4 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated int32"))
+		}
 		let raw = ReadBeU32(data, next) as I64
 		let signed = if raw >= 2147483648 { raw - 4294967296 } else { raw }
 		return .Ok(.(Value.Int(signed), next + 4))
 	}
 	if b == 0xD3u8 {
-		if next + 8 > data.Len() { return .Err("msgpack: truncated int64") }
+		if next + 8 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated int64"))
+		}
 		let raw = ReadBeU64(data, next)
 		return .Ok(.(Value.Int(raw as I64), next + 8))
 	}
@@ -478,51 +520,65 @@ fun DecodeMsgpackAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Valu
 
 	// str 8 / 16 / 32
 	if b == 0xD9u8 {
-		if next >= data.Len() { return .Err("msgpack: truncated str8 header") }
+		if next >= data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated str8 header"))
+		}
 		return DecodeMsgpackStr(data, next + 1, data[next] as I64)
 	}
 	if b == 0xDAu8 {
-		if next + 2 > data.Len() { return .Err("msgpack: truncated str16 header") }
+		if next + 2 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated str16 header"))
+		}
 		return DecodeMsgpackStr(data, next + 2, ReadBeU16(data, next) as I64)
 	}
 	if b == 0xDBu8 {
-		if next + 4 > data.Len() { return .Err("msgpack: truncated str32 header") }
+		if next + 4 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated str32 header"))
+		}
 		return DecodeMsgpackStr(data, next + 4, ReadBeU32(data, next) as I64)
 	}
 
 	// array 16 / 32
 	if b == 0xDCu8 {
-		if next + 2 > data.Len() { return .Err("msgpack: truncated array16 header") }
+		if next + 2 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated array16 header"))
+		}
 		return DecodeMsgpackArray(data, next + 2, ReadBeU16(data, next) as I64, depth)
 	}
 	if b == 0xDDu8 {
-		if next + 4 > data.Len() { return .Err("msgpack: truncated array32 header") }
+		if next + 4 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated array32 header"))
+		}
 		return DecodeMsgpackArray(data, next + 4, ReadBeU32(data, next) as I64, depth)
 	}
 
 	// map 16 / 32
 	if b == 0xDEu8 {
-		if next + 2 > data.Len() { return .Err("msgpack: truncated map16 header") }
+		if next + 2 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated map16 header"))
+		}
 		return DecodeMsgpackMap(data, next + 2, ReadBeU16(data, next) as I64, depth)
 	}
 	if b == 0xDFu8 {
-		if next + 4 > data.Len() { return .Err("msgpack: truncated map32 header") }
+		if next + 4 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated map32 header"))
+		}
 		return DecodeMsgpackMap(data, next + 4, ReadBeU32(data, next) as I64, depth)
 	}
 
-	.Err("msgpack: unknown format byte")
+	.Err(MsgpackError.New(.Parse, "msgpack: unknown format byte"))
 }
 
 /// Decodes a single MessagePack value starting at `offset`, returning `.(value, nextOffset)` for streaming multi-message buffers.
-pub fun DecodeAt(data: List[U8], offset: I64) -> struct(Value, I64) ! String {
+pub fun DecodeAt(data: List[U8], offset: I64) -> struct(Value, I64) ! MsgpackError {
 	DecodeMsgpackAtDepth(data, offset, 0)
 }
 
 /// Decodes a single MessagePack value consuming all of `data`, rejecting truncated payloads and trailing bytes.
-pub fun Decode(data: List[U8]) -> Value ! String {
+pub fun Decode(data: List[U8]) -> Value ! MsgpackError {
 	let res = try DecodeMsgpackAtDepth(data, 0, 0)
 	if res.1 != data.Len() {
-		return .Err("msgpack: trailing bytes after top-level value")
+		return .Err(MsgpackError.New(.Parse, "msgpack: trailing bytes after top-level value"))
 	}
 	.Ok(res.0)
 }

@@ -14,23 +14,30 @@
 - **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
 
 ## Module `src`
-Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with `std.json` interoperability.
-- `pub fun ToJson(v: Value) -> Result[String,String]` — Serializes `v` into compact RFC 8259 JSON text (supporting `Float` and full `U64` range).
-- `pub fun EncodeCbor(v: Value) -> Result[List[U8],String]` — Serializes `v` into RFC 8949 CBOR using preferred shortest integer and IEEE-754 float widths.
-- `pub fun DecodeCborAt(data: List[U8], offset: I64) -> Result[AnonPos(Value,I64),String]` — Decodes a single RFC 8949 CBOR data item starting at `offset`, returning `.(value, nextOffset)`.
-- `pub fun DecodeCbor(data: List[U8]) -> Result[Value,String]` — Decodes a single RFC 8949 CBOR data item consuming all of `data`, rejecting truncated payloads and trailing bytes.
+Structured error types returned by fallible `msgpack`, CBOR, and JSON codec operations.
+- `pub fun ToJson(v: Value) -> Result[String,MsgpackError]` — Serializes `v` into compact RFC 8259 JSON text (supporting `Float` and full `U64` range).
+- `pub fun EncodeCbor(v: Value) -> Result[List[U8],MsgpackError]` — Serializes `v` into RFC 8949 CBOR using preferred shortest integer and IEEE-754 float widths.
+- `pub fun DecodeCborAt(data: List[U8], offset: I64) -> Result[AnonPos(Value,I64),MsgpackError]` — Decodes a single RFC 8949 CBOR data item starting at `offset`, returning `.(value, nextOffset)`.
+- `pub fun DecodeCbor(data: List[U8]) -> Result[Value,MsgpackError]` — Decodes a single RFC 8949 CBOR data item consuming all of `data`, rejecting truncated payloads and trailing bytes.
 - `pub fun FromJsonValue(j: json.JsonValue) -> Value` — Converts a `std.json.JsonValue` tree into a `msgpack.Value`.
-- `pub fun ToJsonValue(v: Value) -> Result[json.JsonValue,String]` — Converts a `msgpack.Value` into a `std.json.JsonValue`, returning an error on types incompatible with `std.json.JsonValue`
-- `pub fun EncodeInto(out: List[U8], v: Value) -> Result[Unit,String]` — Appends compact canonical MessagePack wire bytes for `v` into `out`.
-- `pub fun Encode(v: Value) -> Result[List[U8],String]` — Serializes `v` into compact canonical MessagePack wire bytes.
+- `pub fun ToJsonValue(v: Value) -> Result[json.JsonValue,MsgpackError]` — Converts a `msgpack.Value` into a `std.json.JsonValue`, returning an error on types incompatible with `std.json.JsonValue`
+- `pub fun EncodeInto(out: List[U8], v: Value) -> Result[Unit,MsgpackError]` — Appends compact canonical MessagePack wire bytes for `v` into `out`.
+- `pub fun Encode(v: Value) -> Result[List[U8],MsgpackError]` — Serializes `v` into compact canonical MessagePack wire bytes.
 - `pub fun EncodeFloat32(f: F32) -> List[U8]` — Encodes a 32-bit IEEE-754 float explicitly using the 5-byte MessagePack `float 32` (`0xca`) format.
-- `pub fun DecodeAt(data: List[U8], offset: I64) -> Result[AnonPos(Value,I64),String]` — Decodes a single MessagePack value starting at `offset`, returning `.(value, nextOffset)` for streaming multi-message buffers.
-- `pub fun Decode(data: List[U8]) -> Result[Value,String]` — Decodes a single MessagePack value consuming all of `data`, rejecting truncated payloads and trailing bytes.
-- `pub fun FromJson(jsonText: String) -> Result[Value,String]` — Parses an RFC 8259 JSON document string into a `msgpack.Value`.
-- `pub fun JsonToMsgpack(jsonText: String) -> Result[List[U8],String]` — Parses RFC 8259 JSON text and encodes it into compact canonical MessagePack bytes.
-- `pub fun MsgpackToJson(bytes: List[U8]) -> Result[String,String]` — Decodes MessagePack bytes and serializes the resulting value into compact RFC 8259 JSON text.
-- `pub fun JsonToCbor(jsonText: String) -> Result[List[U8],String]` — Parses RFC 8259 JSON text and encodes it into RFC 8949 CBOR bytes.
-- `pub fun CborToJson(bytes: List[U8]) -> Result[String,String]` — Decodes RFC 8949 CBOR bytes and serializes the resulting value into compact RFC 8259 JSON text.
+- `pub fun DecodeAt(data: List[U8], offset: I64) -> Result[AnonPos(Value,I64),MsgpackError]` — Decodes a single MessagePack value starting at `offset`, returning `.(value, nextOffset)` for streaming multi-message buffers.
+- `pub fun Decode(data: List[U8]) -> Result[Value,MsgpackError]` — Decodes a single MessagePack value consuming all of `data`, rejecting truncated payloads and trailing bytes.
+- `pub enum MsgpackErrorKind { InvalidInput Parse LimitExceeded Unsupported }` — Classification of errors produced while encoding, decoding, or converting values.
+- `pub fun MsgpackErrorKind.Eq(self, other: MsgpackErrorKind) -> Bool` — Returns `true` when both error kinds are identical.
+- `pub fun MsgpackErrorKind.ToString(self) -> String` — Returns a stable lowercase label for this error kind.
+- `pub struct MsgpackError { pub kind: MsgpackErrorKind pub message: String }` — Structured error returned by all fallible functions in `msgpack`.
+- `pub fun MsgpackError.New(kind: MsgpackErrorKind, message: String) -> MsgpackError` — Creates a new `MsgpackError` with the given classification and diagnostic message.
+- `pub fun MsgpackError.Eq(self, other: MsgpackError) -> Bool` — Returns `true` when both error kind and message are identical.
+- `pub fun MsgpackError.ToString(self) -> String` — Formats this error as `kind: message`.
+- `pub fun FromJson(jsonText: String) -> Result[Value,MsgpackError]` — Parses an RFC 8259 JSON document string into a `msgpack.Value`.
+- `pub fun JsonToMsgpack(jsonText: String) -> Result[List[U8],MsgpackError]` — Parses RFC 8259 JSON text and encodes it into compact canonical MessagePack bytes.
+- `pub fun MsgpackToJson(bytes: List[U8]) -> Result[String,MsgpackError]` — Decodes MessagePack bytes and serializes the resulting value into compact RFC 8259 JSON text.
+- `pub fun JsonToCbor(jsonText: String) -> Result[List[U8],MsgpackError]` — Parses RFC 8259 JSON text and encodes it into RFC 8949 CBOR bytes.
+- `pub fun CborToJson(bytes: List[U8]) -> Result[String,MsgpackError]` — Decodes RFC 8949 CBOR bytes and serializes the resulting value into compact RFC 8259 JSON text.
 - `pub enum Value { Nil Bool(Bool) Int(I64) Uint(U64) Float(F64) Str(String) Bin(List[U8]) Array(List[Value]) Map(List[AnonPos(Value,Value)]) Ext(I8, List[U8]) Tag(U64, ^Value) Simple(U8) }` — Dynamically typed binary value shared across MessagePack, RFC 8949 CBOR, and JSON bridges.
 - `pub fun F64ToBits(v: F64) -> U64` — Reinterprets an IEEE-754 `F64` as its raw 64-bit unsigned integer bit pattern.
 - `pub fun F64FromBits(bits: U64) -> F64` — Reinterprets a raw 64-bit unsigned integer bit pattern as an IEEE-754 `F64`.
@@ -42,11 +49,11 @@ Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with `std.jso
 - `pub fun BytesToString(bytes: List[U8]) -> String` — Converts raw `bytes` into a `String` without UTF-8 validation via `byteutil.ToStringBytes`.
 - `pub fun EqualBytes(a: List[U8], b: List[U8]) -> Bool` — Returns `true` if `a` and `b` have identical byte length and contents using native `Slice[U8]` equality.
 - `pub fun HexEncodeBytes(bytes: List[U8]) -> String` — Encodes `bytes` as a lowercase hexadecimal string via `byteutil.BytesToHex`.
-- `pub fun HexDecodeBytes(hexStr: String) -> Result[List[U8],String]` — Decodes a hexadecimal string (ignoring optional ASCII whitespace) into a `List[U8]`.
+- `pub fun HexDecodeBytes(hexStr: String) -> Result[List[U8],MsgpackError]` — Decodes a hexadecimal string (ignoring optional ASCII whitespace) into a `List[U8]`.
 - `pub fun IsValidUtf8Slice(data: List[U8], start: I64, endExclusive: I64) -> Bool` — Validates that `data[start..endExclusive]` is strictly well-formed RFC 3629 UTF-8.
 - `pub fun IsValidUtf8(s: String) -> Bool` — Validates that `s` contains strictly well-formed RFC 3629 UTF-8 bytes without allocating.
 - `pub fun Timestamp(sec: I64, nsec: U32) -> Value` — Constructs a canonical MessagePack Timestamp (`ext -1`) value in 32-bit, 64-bit, or 96-bit layout.
-- `pub fun TimestampChecked(sec: I64, nsec: U32) -> Result[Value,String]` — Constructs a MessagePack Timestamp (`ext -1`) after checking `nsec <= 999_999_999`.
+- `pub fun TimestampChecked(sec: I64, nsec: U32) -> Result[Value,MsgpackError]` — Constructs a MessagePack Timestamp (`ext -1`) after checking `nsec <= 999_999_999`.
 - `pub fun DecodeTimestamp(v: Value) -> Option[AnonPos(I64,U32)]` — Decodes a MessagePack Timestamp (`ext -1` with 4-, 8-, or 12-byte payload) into `.(sec, nsec)`.
 - `pub fun Tagged(tag: U64, item: Value) -> Value` — Wraps `item` in a CBOR Major Type 6 semantic tag (`Value.Tag(tag, box item)`).
 - `pub fun FromStringMap(entries: List[AnonPos(String,Value)]) -> Value` — Builds a `Value.Map` from `(String, Value)` entries.

@@ -39,9 +39,9 @@ fun EncodeCborFloatPreferred(out: List[U8], f: F64) {
 	WriteBeU64(out, bits64)
 }
 
-fun EncodeCborInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
+fun EncodeCborInto(out: List[U8], v: Value, depth: I64) -> Bool ! MsgpackError {
 	if depth > MAX_NESTING_DEPTH {
-		return .Err("cbor: maximum nesting depth exceeded")
+		return .Err(MsgpackError.New(.LimitExceeded, "cbor: maximum nesting depth exceeded"))
 	}
 	match v {
 		.Nil => out.Push(CBOR_NULL)
@@ -94,63 +94,69 @@ fun EncodeCborInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
 			} else if sv == 23u8 {
 				out.Push(CBOR_UNDEFINED)
 			} else if sv < 32u8 {
-				return .Err("cbor: simple values 24..31 are reserved by RFC 8949")
+				return .Err(MsgpackError.New(.Unsupported, "cbor: simple values 24..31 are reserved by RFC 8949"))
 			} else {
 				out.Push(CBOR_SIMPLE1)
 				out.Push(sv)
 			}
 		}
 		.Ext(_, _) => {
-			return .Err("cbor: MessagePack Ext cannot be encoded directly as CBOR; use Value.Tag instead")
+			return .Err(MsgpackError.New(.Unsupported, "cbor: MessagePack Ext cannot be encoded directly as CBOR; use Value.Tag instead"))
 		}
 	}
 	.Ok(true)
 }
 
 /// Serializes `v` into RFC 8949 CBOR using preferred shortest integer and IEEE-754 float widths.
-pub fun EncodeCbor(v: Value) -> List[U8] ! String {
+pub fun EncodeCbor(v: Value) -> List[U8] ! MsgpackError {
 	let estimated = EstimateCborSize(v, 0)
 	var out: List[U8] = List[U8].WithCapacity(estimated)
 	_ = try EncodeCborInto(out, v, 0)
 	.Ok(out)
 }
 
-fun ReadCborArg(data: List[U8], ai: U8, posAfterIb: I64) -> struct(U64, I64) ! String {
+fun ReadCborArg(data: List[U8], ai: U8, posAfterIb: I64) -> struct(U64, I64) ! MsgpackError {
 	if ai <= 23u8 { return .Ok(.(ai as U64, posAfterIb)) }
 	if ai == 24u8 {
-		if posAfterIb >= data.Len() { return .Err("cbor: truncated 1-byte argument") }
+		if posAfterIb >= data.Len() {
+			return .Err(MsgpackError.New(.Parse, "cbor: truncated 1-byte argument"))
+		}
 		return .Ok(.(data[posAfterIb] as U64, posAfterIb + 1))
 	}
 	if ai == 25u8 {
 		if posAfterIb + 2 > data.Len() {
-			return .Err("cbor: truncated 2-byte argument")
+			return .Err(MsgpackError.New(.Parse, "cbor: truncated 2-byte argument"))
 		}
 		return .Ok(.(ReadBeU16(data, posAfterIb) as U64, posAfterIb + 2))
 	}
 	if ai == 26u8 {
 		if posAfterIb + 4 > data.Len() {
-			return .Err("cbor: truncated 4-byte argument")
+			return .Err(MsgpackError.New(.Parse, "cbor: truncated 4-byte argument"))
 		}
 		return .Ok(.(ReadBeU32(data, posAfterIb) as U64, posAfterIb + 4))
 	}
 	if ai == 27u8 {
 		if posAfterIb + 8 > data.Len() {
-			return .Err("cbor: truncated 8-byte argument")
+			return .Err(MsgpackError.New(.Parse, "cbor: truncated 8-byte argument"))
 		}
 		return .Ok(.(ReadBeU64(data, posAfterIb), posAfterIb + 8))
 	}
 	if ai >= 28u8 && ai <= 30u8 {
-		return .Err("cbor: reserved additional information (28..30)")
+		return .Err(MsgpackError.New(.Parse, "cbor: reserved additional information (28..30)"))
 	}
-	.Err("cbor: invalid indefinite length indicator")
+	.Err(MsgpackError.New(.Parse, "cbor: invalid indefinite length indicator"))
 }
 
-fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, I64) ! String {
+fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, I64) ! MsgpackError {
 	if depth > MAX_NESTING_DEPTH {
-		return .Err("cbor: maximum nesting depth exceeded")
+		return .Err(MsgpackError.New(.LimitExceeded, "cbor: maximum nesting depth exceeded"))
 	}
-	if offset < 0 { return .Err("cbor: negative decode offset") }
-	if offset >= data.Len() { return .Err("cbor: unexpected end of input") }
+	if offset < 0 {
+		return .Err(MsgpackError.New(.InvalidInput, "cbor: negative decode offset"))
+	}
+	if offset >= data.Len() {
+		return .Err(MsgpackError.New(.Parse, "cbor: unexpected end of input"))
+	}
 
 	let ib = data[offset]
 	let major = ib >> 5u8 & 0x07u8
@@ -168,7 +174,7 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 	if major == 1u8 {
 		let arg = try ReadCborArg(data, ai, next)
 		if arg.0 > MAX_I64_AS_U64 {
-			return .Err("cbor: negative integer overflows I64")
+			return .Err(MsgpackError.New(.Parse, "cbor: negative integer overflows I64"))
 		}
 		let negBits = arg.0 ^ 0xFFFFFFFFFFFFFFFFu64
 		return .Ok(.(Value.Int(negBits as I64), arg.1))
@@ -181,7 +187,7 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 			var pos = next
 			for true {
 				if pos >= data.Len() {
-					return .Err("cbor: unterminated indefinite byte string")
+					return .Err(MsgpackError.New(.Parse, "cbor: unterminated indefinite byte string"))
 				}
 				if data[pos] == 0xFFu8 {
 					pos += 1
@@ -191,12 +197,12 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 				let chunkMajor = chunkIb >> 5u8 & 0x07u8
 				let chunkAi = chunkIb & 0x1Fu8
 				if chunkMajor != 2u8 || chunkAi == 31u8 {
-					return .Err("cbor: indefinite byte string chunk must be definite-length byte string")
+					return .Err(MsgpackError.New(.Parse, "cbor: indefinite byte string chunk must be definite-length byte string"))
 				}
 				let chunkArg = try ReadCborArg(data, chunkAi, pos + 1)
 				let rem = (data.Len() - chunkArg.1) as U64
 				if chunkArg.0 > rem {
-					return .Err("cbor: truncated indefinite byte string chunk")
+					return .Err(MsgpackError.New(.Parse, "cbor: truncated indefinite byte string chunk"))
 				}
 				let chunkLen = chunkArg.0 as I64
 				let chunkEnd = chunkArg.1 + chunkLen
@@ -207,7 +213,9 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 		}
 		let arg = try ReadCborArg(data, ai, next)
 		let rem = (data.Len() - arg.1) as U64
-		if arg.0 > rem { return .Err("cbor: truncated byte string") }
+		if arg.0 > rem {
+			return .Err(MsgpackError.New(.Parse, "cbor: truncated byte string"))
+		}
 		let endPos = arg.1 + arg.0 as I64
 		let payload: List[U8] = List[U8].WithCapacity(arg.0 as I64)
 		payload.AppendSlice(data[arg.1..endPos])
@@ -221,7 +229,7 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 			var pos = next
 			for true {
 				if pos >= data.Len() {
-					return .Err("cbor: unterminated indefinite text string")
+					return .Err(MsgpackError.New(.Parse, "cbor: unterminated indefinite text string"))
 				}
 				if data[pos] == 0xFFu8 {
 					pos += 1
@@ -231,16 +239,16 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 				let chunkMajor = chunkIb >> 5u8 & 0x07u8
 				let chunkAi = chunkIb & 0x1Fu8
 				if chunkMajor != 3u8 || chunkAi == 31u8 {
-					return .Err("cbor: indefinite text string chunk must be definite-length text string")
+					return .Err(MsgpackError.New(.Parse, "cbor: indefinite text string chunk must be definite-length text string"))
 				}
 				let chunkArg = try ReadCborArg(data, chunkAi, pos + 1)
 				let rem = (data.Len() - chunkArg.1) as U64
 				if chunkArg.0 > rem {
-					return .Err("cbor: truncated indefinite text string chunk")
+					return .Err(MsgpackError.New(.Parse, "cbor: truncated indefinite text string chunk"))
 				}
 				let chunkEnd = chunkArg.1 + chunkArg.0 as I64
 				if !byteutil.IsValidUtf8Range(data, chunkArg.1, chunkEnd) {
-					return .Err("cbor: invalid UTF-8 in indefinite text string chunk")
+					return .Err(MsgpackError.New(.Parse, "cbor: invalid UTF-8 in indefinite text string chunk"))
 				}
 				var k = chunkArg.1
 				for k < chunkEnd {
@@ -253,10 +261,12 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 		}
 		let arg = try ReadCborArg(data, ai, next)
 		let rem = (data.Len() - arg.1) as U64
-		if arg.0 > rem { return .Err("cbor: truncated text string") }
+		if arg.0 > rem {
+			return .Err(MsgpackError.New(.Parse, "cbor: truncated text string"))
+		}
 		let endPos = arg.1 + arg.0 as I64
 		if !byteutil.IsValidUtf8Range(data, arg.1, endPos) {
-			return .Err("cbor: invalid UTF-8 in text string")
+			return .Err(MsgpackError.New(.Parse, "cbor: invalid UTF-8 in text string"))
 		}
 		return .Ok(.(Value.Str(String.FromBytes(data[arg.1..endPos])), endPos))
 	}
@@ -267,7 +277,9 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 		if ai == 31u8 {
 			var pos = next
 			for true {
-				if pos >= data.Len() { return .Err("cbor: unterminated indefinite array") }
+				if pos >= data.Len() {
+					return .Err(MsgpackError.New(.Parse, "cbor: unterminated indefinite array"))
+				}
 				if data[pos] == 0xFFu8 {
 					pos += 1
 					break
@@ -280,7 +292,9 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 		}
 		let arg = try ReadCborArg(data, ai, next)
 		let rem = (data.Len() - arg.1) as U64
-		if arg.0 > rem { return .Err("cbor: truncated array payload") }
+		if arg.0 > rem {
+			return .Err(MsgpackError.New(.Parse, "cbor: truncated array payload"))
+		}
 		let count = arg.0 as I64
 		items.Reserve(InitialContainerCapacity(count))
 		var pos = arg.1
@@ -300,15 +314,19 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 		if ai == 31u8 {
 			var pos = next
 			for true {
-				if pos >= data.Len() { return .Err("cbor: unterminated indefinite map") }
+				if pos >= data.Len() {
+					return .Err(MsgpackError.New(.Parse, "cbor: unterminated indefinite map"))
+				}
 				if data[pos] == 0xFFu8 {
 					pos += 1
 					break
 				}
 				let k = try DecodeCborAtDepth(data, pos, depth + 1)
-				if k.1 >= data.Len() { return .Err("cbor: truncated indefinite map value") }
+				if k.1 >= data.Len() {
+					return .Err(MsgpackError.New(.Parse, "cbor: truncated indefinite map value"))
+				}
 				if data[k.1] == 0xFFu8 {
-					return .Err("cbor: odd item count before break in indefinite map")
+					return .Err(MsgpackError.New(.Parse, "cbor: odd item count before break in indefinite map"))
 				}
 				let v = try DecodeCborAtDepth(data, k.1, depth + 1)
 				entries.Push(.(k.0, v.0))
@@ -318,7 +336,9 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 		}
 		let arg = try ReadCborArg(data, ai, next)
 		let maxPairs = ((data.Len() - arg.1) / 2) as U64
-		if arg.0 > maxPairs { return .Err("cbor: truncated map payload") }
+		if arg.0 > maxPairs {
+			return .Err(MsgpackError.New(.Parse, "cbor: truncated map payload"))
+		}
 		let count = arg.0 as I64
 		entries.Reserve(InitialContainerCapacity(count))
 		var pos = arg.1
@@ -347,42 +367,52 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 	if ai == 22u8 { return .Ok(.(Value.Nil, next)) }
 	if ai == 23u8 { return .Ok(.(Value.Simple(23u8), next)) }
 	if ai == 24u8 {
-		if next >= data.Len() { return .Err("cbor: truncated 1-byte simple value") }
+		if next >= data.Len() {
+			return .Err(MsgpackError.New(.Parse, "cbor: truncated 1-byte simple value"))
+		}
 		let sv = data[next]
-		if sv < 32u8 { return .Err("cbor: malformed two-byte simple value (< 32)") }
+		if sv < 32u8 {
+			return .Err(MsgpackError.New(.Parse, "cbor: malformed two-byte simple value (< 32)"))
+		}
 		return .Ok(.(Value.Simple(sv), next + 1))
 	}
 	if ai == 25u8 {
-		if next + 2 > data.Len() { return .Err("cbor: truncated float16") }
+		if next + 2 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "cbor: truncated float16"))
+		}
 		let h16 = ReadBeU16(data, next)
 		return .Ok(.(Value.Float(DecodeFloat16Bits(h16)), next + 2))
 	}
 	if ai == 26u8 {
-		if next + 4 > data.Len() { return .Err("cbor: truncated float32") }
+		if next + 4 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "cbor: truncated float32"))
+		}
 		let b32 = ReadBeU32(data, next)
 		return .Ok(.(Value.Float(DecodeFloat32Bits(b32)), next + 4))
 	}
 	if ai == 27u8 {
-		if next + 8 > data.Len() { return .Err("cbor: truncated float64") }
+		if next + 8 > data.Len() {
+			return .Err(MsgpackError.New(.Parse, "cbor: truncated float64"))
+		}
 		let b64 = ReadBeU64(data, next)
 		return .Ok(.(Value.Float(F64FromBits(b64)), next + 8))
 	}
 	if ai >= 28u8 && ai <= 30u8 {
-		return .Err("cbor: reserved major type 7 additional info (28..30)")
+		return .Err(MsgpackError.New(.Parse, "cbor: reserved major type 7 additional info (28..30)"))
 	}
-	.Err("cbor: unexpected break stop code 0xff")
+	.Err(MsgpackError.New(.Parse, "cbor: unexpected break stop code 0xff"))
 }
 
 /// Decodes a single RFC 8949 CBOR data item starting at `offset`, returning `.(value, nextOffset)`.
-pub fun DecodeCborAt(data: List[U8], offset: I64) -> struct(Value, I64) ! String {
+pub fun DecodeCborAt(data: List[U8], offset: I64) -> struct(Value, I64) ! MsgpackError {
 	DecodeCborAtDepth(data, offset, 0)
 }
 
 /// Decodes a single RFC 8949 CBOR data item consuming all of `data`, rejecting truncated payloads and trailing bytes.
-pub fun DecodeCbor(data: List[U8]) -> Value ! String {
+pub fun DecodeCbor(data: List[U8]) -> Value ! MsgpackError {
 	let res = try DecodeCborAtDepth(data, 0, 0)
 	if res.1 != data.Len() {
-		return .Err("cbor: trailing bytes after top-level data item")
+		return .Err(MsgpackError.New(.Parse, "cbor: trailing bytes after top-level data item"))
 	}
 	.Ok(res.0)
 }
@@ -418,14 +448,14 @@ pub fun FromJsonValue(j: json.JsonValue) -> Value {
 
 /// Converts a `msgpack.Value` into a `std.json.JsonValue`, returning an error on types incompatible with `std.json.JsonValue`
 /// (such as non-string map keys, non-finite floats, `Uint > I64_MAX`, or raw binary/ext payloads).
-pub fun ToJsonValue(v: Value) -> json.JsonValue ! String {
+pub fun ToJsonValue(v: Value) -> json.JsonValue ! MsgpackError {
 	match v {
 		.Nil => .Ok(json.JsonValue.Null)
 		.Simple(sv) => {
 			if sv == 23u8 {
 				.Ok(json.JsonValue.Null)
 			} else {
-				.Err("msgpack: unassigned CBOR Simple value cannot convert to std.json.JsonValue")
+				.Err(MsgpackError.New(.Unsupported, "msgpack: unassigned CBOR Simple value cannot convert to std.json.JsonValue"))
 			}
 		}
 		.Bool(b) => .Ok(json.JsonValue.Bool(b))
@@ -434,13 +464,13 @@ pub fun ToJsonValue(v: Value) -> json.JsonValue ! String {
 			if u <= MAX_I64_AS_U64 {
 				.Ok(json.JsonValue.Int(u as I64))
 			} else {
-				.Err("msgpack: Uint exceeds I64 range of std.json.JsonValue")
+				.Err(MsgpackError.New(.LimitExceeded, "msgpack: Uint exceeds I64 range of std.json.JsonValue"))
 			}
 		}
 		.Float(f) => {
 			let bits = F64ToBits(f)
 			if IsNanBits64(bits) || IsInfiniteBits64(bits) {
-				return .Err("msgpack: non-finite Float cannot convert to JSON")
+				return .Err(MsgpackError.New(.Unsupported, "msgpack: non-finite Float cannot convert to JSON"))
 			}
 			.Ok(json.JsonValue.Float(f))
 		}
@@ -457,10 +487,10 @@ pub fun ToJsonValue(v: Value) -> json.JsonValue ! String {
 			for pair in entries {
 				let keyStr = match pair.0.UnwrapTags() {
 					.Str(k) => k
-					_ => return .Err("msgpack: JSON object keys must be strings")
+					_ => return .Err(MsgpackError.New(.Unsupported, "msgpack: JSON object keys must be strings"))
 				}
 				if out.Has(keyStr) {
-					return .Err("msgpack: duplicate object key \"" + keyStr + "\" cannot convert to std.json.JsonValue")
+					return .Err(MsgpackError.New(.InvalidInput, "msgpack: duplicate object key \"" + keyStr + "\" cannot convert to std.json.JsonValue"))
 				}
 				let jv = try ToJsonValue(pair.1)
 				out.Set(keyStr, jv)
@@ -468,8 +498,8 @@ pub fun ToJsonValue(v: Value) -> json.JsonValue ! String {
 			.Ok(json.JsonValue.Obj(out))
 		}
 		.Tag(_, inner) => ToJsonValue(*inner)
-		.Bin(_) => .Err("msgpack: binary payload cannot convert directly to std.json.JsonValue")
-		.Ext(_, _) => .Err("msgpack: extension payload cannot convert directly to std.json.JsonValue")
+		.Bin(_) => .Err(MsgpackError.New(.Unsupported, "msgpack: binary payload cannot convert directly to std.json.JsonValue"))
+		.Ext(_, _) => .Err(MsgpackError.New(.Unsupported, "msgpack: extension payload cannot convert directly to std.json.JsonValue"))
 	}
 }
 

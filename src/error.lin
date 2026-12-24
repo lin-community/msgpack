@@ -1,0 +1,72 @@
+//! Structured error types returned by fallible `msgpack`, CBOR, and JSON codec operations.
+
+/// Classification of errors produced while encoding, decoding, or converting values.
+pub enum MsgpackErrorKind {
+	InvalidInput
+	Parse
+	LimitExceeded
+	Unsupported
+}
+
+def MsgpackErrorKind: Eq {
+	/// Returns `true` when both error kinds are identical.
+	pub fun Eq(self, other: MsgpackErrorKind) -> Bool {
+		match self {
+			.InvalidInput => match other {
+				.InvalidInput => true
+				_ => false
+			}
+			.Parse => match other {
+				.Parse => true
+				_ => false
+			}
+			.LimitExceeded => match other {
+				.LimitExceeded => true
+				_ => false
+			}
+			.Unsupported => match other {
+				.Unsupported => true
+				_ => false
+			}
+		}
+	}
+}
+
+def MsgpackErrorKind: ToString {
+	/// Returns a stable lowercase label for this error kind.
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidInput => "invalid_input"
+			.Parse => "parse"
+			.LimitExceeded => "limit_exceeded"
+			.Unsupported => "unsupported"
+		}
+	}
+}
+
+/// Structured error returned by all fallible functions in `msgpack`.
+pub struct MsgpackError {
+	pub kind: MsgpackErrorKind
+	pub message: String
+}
+
+def MsgpackError {
+	/// Creates a new `MsgpackError` with the given classification and diagnostic message.
+	pub fun New(kind: MsgpackErrorKind, message: String) -> MsgpackError {
+		MsgpackError{ kind: kind; message: message }
+	}
+}
+
+def MsgpackError: Eq {
+	/// Returns `true` when both error kind and message are identical.
+	pub fun Eq(self, other: MsgpackError) -> Bool {
+		self.kind == other.kind && self.message == other.message
+	}
+}
+
+def MsgpackError: ToString {
+	/// Formats this error as `kind: message`.
+	pub fun ToString(self) -> String {
+		self.kind.ToString() + ": " + self.message
+	}
+}

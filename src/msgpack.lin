@@ -314,8 +314,8 @@ fun IsHexWhitespace(b: U8) -> Bool {
 /// Decodes a hexadecimal string (ignoring optional ASCII whitespace) into a `List[U8]`.
 ///
 /// Decodes directly from the `String`'s bytes without intermediate `List[U8] <-> String`
-/// conversion; odd significant length and non-hex input map to msgpack's error strings.
-pub fun HexDecodeBytes(hexStr: String) -> List[U8] ! String {
+/// conversion; odd significant length and non-hex input return `MsgpackErrorKind.InvalidInput`.
+pub fun HexDecodeBytes(hexStr: String) -> List[U8] ! MsgpackError {
 	let n = hexStr.Len()
 	var significant: I64 = 0
 	var i: I64 = 0
@@ -325,7 +325,9 @@ pub fun HexDecodeBytes(hexStr: String) -> List[U8] ! String {
 		}
 		i += 1
 	}
-	if significant % 2 != 0 { return .Err("msgpack: odd hex string length") }
+	if significant % 2 != 0 {
+		return .Err(MsgpackError.New(.InvalidInput, "msgpack: odd hex string length"))
+	}
 	let out: List[U8] = List[U8].WithCapacity(significant / 2)
 	var high: I64 = -1
 	i = 0
@@ -333,7 +335,9 @@ pub fun HexDecodeBytes(hexStr: String) -> List[U8] ! String {
 		let b = hexStr.ByteAt(i)
 		if !IsHexWhitespace(b) {
 			let nibble = HexNibbleValue(b)
-			if nibble < 0 { return .Err("msgpack: invalid hex digit") }
+			if nibble < 0 {
+				return .Err(MsgpackError.New(.InvalidInput, "msgpack: invalid hex digit"))
+			}
 			if high < 0 {
 				high = nibble
 			} else {
@@ -435,9 +439,9 @@ pub fun Timestamp(sec: I64, nsec: U32) -> Value {
 }
 
 /// Constructs a MessagePack Timestamp (`ext -1`) after checking `nsec <= 999_999_999`.
-pub fun TimestampChecked(sec: I64, nsec: U32) -> Value ! String {
+pub fun TimestampChecked(sec: I64, nsec: U32) -> Value ! MsgpackError {
 	if nsec > 999999999u32 {
-		return .Err("msgpack: timestamp nanoseconds exceed 999999999")
+		return .Err(MsgpackError.New(.InvalidInput, "msgpack: timestamp nanoseconds exceed 999999999"))
 	}
 	.Ok(Timestamp(sec, nsec))
 }

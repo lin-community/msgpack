@@ -8,7 +8,7 @@ fun MustEncode(t: ^testing.Test, v: Value) -> List[U8] {
 	match Encode(v) {
 		.Ok(bytes) => bytes
 		.Err(e) => {
-			t.Fail("Encode failed: " + e)
+			t.Fail("Encode failed: " + e.ToString())
 			List[U8].New()
 		}
 	}
@@ -18,7 +18,7 @@ fun MustDecode(t: ^testing.Test, bytes: List[U8]) -> Value {
 	match Decode(bytes) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("Decode failed: " + e)
+			t.Fail("Decode failed: " + e.ToString())
 			Value.Nil
 		}
 	}
@@ -28,7 +28,7 @@ fun MustEncodeCbor(t: ^testing.Test, v: Value) -> List[U8] {
 	match EncodeCbor(v) {
 		.Ok(bytes) => bytes
 		.Err(e) => {
-			t.Fail("EncodeCbor failed: " + e)
+			t.Fail("EncodeCbor failed: " + e.ToString())
 			List[U8].New()
 		}
 	}
@@ -38,7 +38,7 @@ fun MustDecodeCbor(t: ^testing.Test, bytes: List[U8]) -> Value {
 	match DecodeCbor(bytes) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("DecodeCbor failed: " + e)
+			t.Fail("DecodeCbor failed: " + e.ToString())
 			Value.Nil
 		}
 	}
@@ -52,14 +52,14 @@ fun MustDecodeHex(t: ^testing.Test, hexStr: String) -> Value {
 	let bytes = match HexDecodeBytes(hexStr) {
 		.Ok(b) => b
 		.Err(e) => {
-			t.Fail("HexDecodeBytes failed: " + e)
+			t.Fail("HexDecodeBytes failed: " + e.ToString())
 			return Value.Nil
 		}
 	}
 	match Decode(bytes) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("Decode(" + hexStr + ") failed: " + e)
+			t.Fail("Decode(" + hexStr + ") failed: " + e.ToString())
 			Value.Nil
 		}
 	}
@@ -69,7 +69,7 @@ fun MustEncodeCborHex(t: ^testing.Test, v: Value) -> String {
 	match EncodeCbor(v) {
 		.Ok(bytes) => HexEncodeBytes(bytes)
 		.Err(e) => {
-			t.Fail("EncodeCbor failed: " + e)
+			t.Fail("EncodeCbor failed: " + e.ToString())
 			""
 		}
 	}
@@ -79,14 +79,14 @@ fun MustDecodeCborHex(t: ^testing.Test, hexStr: String) -> Value {
 	let bytes = match HexDecodeBytes(hexStr) {
 		.Ok(b) => b
 		.Err(e) => {
-			t.Fail("HexDecodeBytes failed: " + e)
+			t.Fail("HexDecodeBytes failed: " + e.ToString())
 			return Value.Nil
 		}
 	}
 	match DecodeCbor(bytes) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("DecodeCbor(" + hexStr + ") failed: " + e)
+			t.Fail("DecodeCbor(" + hexStr + ") failed: " + e.ToString())
 			Value.Nil
 		}
 	}
@@ -238,7 +238,7 @@ fun TestMessagePackFloat32AndFloat64(t: ^testing.Test) {
 	let f32Round = match Decode(f32Bytes) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			Value.Nil
 		}
 	}
@@ -459,7 +459,7 @@ fun TestStreamingDecodeAtMultiMessageBuffer(t: ^testing.Test) {
 		let step = match DecodeAt(stream, offset) {
 			.Ok(res) => res
 			.Err(e) => {
-				t.Fail("DecodeAt failed: " + e)
+				t.Fail("DecodeAt failed: " + e.ToString())
 				return
 			}
 		}
@@ -595,7 +595,7 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	let backToStd = match ToJsonValue(vFromCbor) {
 		.Ok(j) => j
 		.Err(e) => {
-			t.Fail("ToJsonValue failed: " + e)
+			t.Fail("ToJsonValue failed: " + e.ToString())
 			json.JsonValue.Null
 		}
 	}
@@ -607,7 +607,7 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	let richMp = match JsonToMsgpack(richJson) {
 		.Ok(b) => b
 		.Err(e) => {
-			t.Fail("JsonToMsgpack failed: " + e)
+			t.Fail("JsonToMsgpack failed: " + e.ToString())
 			List[U8].New()
 		}
 	}
@@ -630,7 +630,7 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	let jsonOut = match MsgpackToJson(richMp) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail("MsgpackToJson failed: " + e)
+			t.Fail("MsgpackToJson failed: " + e.ToString())
 			""
 		}
 	}
@@ -638,7 +638,7 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	let reparsed = match FromJson(jsonOut) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("FromJson failed: " + e)
+			t.Fail("FromJson failed: " + e.ToString())
 			Value.Nil
 		}
 	}
@@ -648,7 +648,7 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	let cborDirect = match JsonToCbor(richJson) {
 		.Ok(b) => b
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			List[U8].New()
 		}
 	}
@@ -657,7 +657,7 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	let cborJsonOut = match CborToJson(cborDirect) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			""
 		}
 	}
@@ -669,7 +669,7 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	let taggedJson = match CborToJson(cborTagged) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			""
 		}
 	}
@@ -678,7 +678,7 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 	let unwrappedJson = match MsgpackToJson(unwrappedMp) {
 		.Ok(s) => s
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			""
 		}
 	}
@@ -794,31 +794,43 @@ fun TestByteAndHexWrapperBoundaries(t: ^testing.Test) {
 	t.Equal(HexEncodeBytes([0x00u8, 0x0Fu8, 0x7Fu8, 0x80u8, 0xFFu8]), "000f7f80ff")
 	match HexDecodeBytes(" 00 0F\t7f\n80\rff ") {
 		.Ok(decoded) => t.Assert(EqualBytes(decoded, [0x00u8, 0x0Fu8, 0x7Fu8, 0x80u8, 0xFFu8]), "HexDecodeBytes whitespace/case")
-		.Err(e) => t.Fail("HexDecodeBytes whitespace/case failed: " + e)
+		.Err(e) => t.Fail("HexDecodeBytes whitespace/case failed: " + e.ToString())
 	}
 	match HexDecodeBytes("") {
 		.Ok(empty) => t.Equal(empty.Len(), 0)
-		.Err(e) => t.Fail("HexDecodeBytes empty failed: " + e)
+		.Err(e) => t.Fail("HexDecodeBytes empty failed: " + e.ToString())
 	}
 	match HexDecodeBytes("0") {
 		.Ok(_) => t.Fail("HexDecodeBytes must reject odd length")
-		.Err(e) => t.Equal(e, "msgpack: odd hex string length")
+		.Err(e) => {
+			t.Assert(e.kind == .InvalidInput, "odd hex length kind")
+			t.Equal(e.message, "msgpack: odd hex string length")
+		}
 	}
 	match HexDecodeBytes("0g") {
 		.Ok(_) => t.Fail("HexDecodeBytes must reject invalid hex digit")
-		.Err(e) => t.Equal(e, "msgpack: invalid hex digit")
+		.Err(e) => {
+			t.Assert(e.kind == .InvalidInput, "invalid hex digit kind")
+			t.Equal(e.message, "msgpack: invalid hex digit")
+		}
 	}
 	match HexDecodeBytes(" \t\n\r ") {
 		.Ok(empty) => t.Equal(empty.Len(), 0)
-		.Err(e) => t.Fail("HexDecodeBytes whitespace-only failed: " + e)
+		.Err(e) => t.Fail("HexDecodeBytes whitespace-only failed: " + e.ToString())
 	}
 	match HexDecodeBytes("0 g1") {
 		.Ok(_) => t.Fail("HexDecodeBytes must count significant digits before validating")
-		.Err(e) => t.Equal(e, "msgpack: odd hex string length")
+		.Err(e) => {
+			t.Assert(e.kind == .InvalidInput, "odd hex length kind with spaces")
+			t.Equal(e.message, "msgpack: odd hex string length")
+		}
 	}
 	match HexDecodeBytes("00 1G") {
 		.Ok(_) => t.Fail("HexDecodeBytes must reject invalid digit after valid pair")
-		.Err(e) => t.Equal(e, "msgpack: invalid hex digit")
+		.Err(e) => {
+			t.Assert(e.kind == .InvalidInput, "invalid hex digit kind after valid pair")
+			t.Equal(e.message, "msgpack: invalid hex digit")
+		}
 	}
 
 	// OOB/inverted UTF-8 ranges return false (shared checked semantics); valid subranges preserved.
@@ -932,21 +944,21 @@ fun TestReadmeExampleCborSequenceAndNestingDepth(t: ^testing.Test) {
 	let c0 = match DecodeCborAt(cborSeq, 0) {
 		.Ok(r) => r
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			.(Value.Nil, 0)
 		}
 	}
 	let c1 = match DecodeCborAt(cborSeq, c0.1) {
 		.Ok(r) => r
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			.(Value.Nil, 0)
 		}
 	}
 	let c2 = match DecodeCborAt(cborSeq, c1.1) {
 		.Ok(r) => r
 		.Err(e) => {
-			t.Fail(e)
+			t.Fail(e.ToString())
 			.(Value.Nil, 0)
 		}
 	}
@@ -995,7 +1007,7 @@ fun TestStdJsonFloatBridgeAmplificationBoundariesAndTruncationSweep(t: ^testing.
 	let backJson = match ToJsonValue(vFloat) {
 		.Ok(jv) => jv
 		.Err(e) => {
-			t.Fail("ToJsonValue failed on float: " + e)
+			t.Fail("ToJsonValue failed on float: " + e.ToString())
 			json.JsonValue.Null
 		}
 	}
@@ -1049,7 +1061,7 @@ fun TestStdJsonFloatBridgeAmplificationBoundariesAndTruncationSweep(t: ^testing.
 	let buf: List[U8] = [0xAAu8]
 	match EncodeInto(buf, Value.Str("ok")) {
 		.Ok(_) => {}
-		.Err(e) => t.Fail(e)
+		.Err(e) => t.Fail(e.ToString())
 	}
 	t.Equal(buf.Len(), 4)
 	t.Equal(buf[0], 0xAAu8)
@@ -1115,7 +1127,7 @@ fun TestStrictJsonDuplicateKeysMalformedRejectionsAndStdJsonBridge(t: ^testing.T
 	let bridgeBack = match ToJsonValue(bridgeVal) {
 		.Ok(j) => j
 		.Err(e) => {
-			t.Fail("ToJsonValue nested failed: " + e)
+			t.Fail("ToJsonValue nested failed: " + e.ToString())
 			return
 		}
 	}
@@ -1144,7 +1156,7 @@ fun TestBulkAppendPathsLargeBinaryAndString(t: ^testing.Test) {
 	let buf: List[U8] = [0xAAu8, 0xBBu8]
 	match EncodeInto(buf, doc) {
 		.Ok(_) => {}
-		.Err(e) => t.Fail(e)
+		.Err(e) => t.Fail(e.ToString())
 	}
 	t.Equal(buf.Len(), wire.Len() + 2)
 	t.Equal(buf[0], 0xAAu8)
@@ -1180,7 +1192,7 @@ fun TestEncodeBufferPreallocationAndBulkRoundTrips(t: ^testing.Test) {
 	appended.AppendAll(prefix)
 	match EncodeInto(appended, nested) {
 		.Ok(_) => {}
-		.Err(e) => t.Fail(e)
+		.Err(e) => t.Fail(e.ToString())
 	}
 	t.Equal(appended.Len(), prefix.Len() + wire.Len())
 	t.Equal(appended[0], 0xAAu8)
@@ -1193,7 +1205,7 @@ fun TestEncodeBufferPreallocationAndBulkRoundTrips(t: ^testing.Test) {
 	// Repeating EncodeInto on the same buffer appends a second identical message.
 	match EncodeInto(appended, nested) {
 		.Ok(_) => {}
-		.Err(e) => t.Fail(e)
+		.Err(e) => t.Fail(e.ToString())
 	}
 	t.Equal(appended.Len(), prefix.Len() + wire.Len() * 2)
 	let second = List[U8].WithCapacity(wire.Len())
@@ -1205,17 +1217,33 @@ fun TestEncodeBufferPreallocationAndBulkRoundTrips(t: ^testing.Test) {
 	let cborWire = MustEncodeCbor(t, cborDoc)
 	t.Assert(MustDecodeCbor(t, cborWire).Equals(cborDoc), "nested preallocated CBOR encode round-trip")
 
-	// Encoder error behavior remains unchanged for invalid value variants.
+	// Encoder error behavior returns structured MsgpackError for invalid value variants.
 	match Encode(Value.Tag(1u64, box Value.Nil)) {
 		.Ok(_) => t.Fail("Tag must not encode as MessagePack")
-		.Err(e) => t.Equal(e, "msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first")
+		.Err(e) => {
+			t.Assert(e.kind == .Unsupported, "Tag encode error kind")
+			t.Equal(e.message, "msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first")
+			t.Equal(e.ToString(), "unsupported: msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first")
+		}
 	}
 	match Encode(Value.Simple(1u8)) {
 		.Ok(_) => t.Fail("Simple must not encode as MessagePack")
-		.Err(e) => t.Equal(e, "msgpack: CBOR Simple value cannot be encoded as MessagePack")
+		.Err(e) => {
+			t.Assert(e.kind == .Unsupported, "Simple encode error kind")
+			t.Equal(e.message, "msgpack: CBOR Simple value cannot be encoded as MessagePack")
+		}
 	}
 	match EncodeCbor(Value.Ext(1 as I8, List[U8].New())) {
 		.Ok(_) => t.Fail("Ext must not encode as CBOR")
-		.Err(e) => t.Equal(e, "cbor: MessagePack Ext cannot be encoded directly as CBOR; use Value.Tag instead")
+		.Err(e) => {
+			t.Assert(e.kind == .Unsupported, "Ext encode error kind")
+			t.Equal(e.message, "cbor: MessagePack Ext cannot be encoded directly as CBOR; use Value.Tag instead")
+		}
 	}
+	let e1 = MsgpackError.New(.Parse, "boom")
+	let e2 = MsgpackError.New(.Parse, "boom")
+	let e3 = MsgpackError.New(.InvalidInput, "boom")
+	t.Assert(e1 == e2, "MsgpackError equality")
+	t.Assert(e1 != e3, "MsgpackError inequality by kind")
+	t.Equal(e1.ToString(), "parse: boom")
 }

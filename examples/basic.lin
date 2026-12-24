@@ -5,12 +5,12 @@ pub fun Main() -> I64 {
 		.Ok(v) => match msgpack.Encode(v) {
 			.Ok(wire) => Println("msgpack bytes=" + wire.Len().ToString())
 			.Err(e) => {
-				Println("encode error: " + e)
+				Println("encode error: " + e.ToString())
 				return 1
 			}
 		}
 		.Err(e) => {
-			Println("json error: " + e)
+			Println("json error: " + e.ToString())
 			return 1
 		}
 	}

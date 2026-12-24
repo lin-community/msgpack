@@ -4,9 +4,9 @@ import core.math
 
 import std.json
 
-fun WriteJsonTextInto(sb: StringBuilder, v: Value, depth: I64) -> Bool ! String {
+fun WriteJsonTextInto(sb: StringBuilder, v: Value, depth: I64) -> Bool ! MsgpackError {
 	if depth > MAX_NESTING_DEPTH {
-		return .Err("msgpack: maximum nesting depth exceeded")
+		return .Err(MsgpackError.New(.LimitExceeded, "msgpack: maximum nesting depth exceeded"))
 	}
 	match v {
 		.Nil => sb.Append("null")
@@ -14,7 +14,7 @@ fun WriteJsonTextInto(sb: StringBuilder, v: Value, depth: I64) -> Bool ! String 
 			if sv == 23u8 {
 				sb.Append("null")
 			} else {
-				return .Err("msgpack: unassigned CBOR Simple value cannot be serialized to JSON")
+				return .Err(MsgpackError.New(.Unsupported, "msgpack: unassigned CBOR Simple value cannot be serialized to JSON"))
 			}
 		}
 		.Bool(b) => sb.Append(if b { "true" } else { "false" })
@@ -23,7 +23,7 @@ fun WriteJsonTextInto(sb: StringBuilder, v: Value, depth: I64) -> Bool ! String 
 		.Float(f) => {
 			let bits = F64ToBits(f)
 			if IsNanBits64(bits) || IsInfiniteBits64(bits) {
-				return .Err("msgpack: non-finite Float (NaN/Infinity) is not valid RFC 8259 JSON")
+				return .Err(MsgpackError.New(.Unsupported, "msgpack: non-finite Float (NaN/Infinity) is not valid RFC 8259 JSON"))
 			}
 			if f == 0.0 {
 				if bits >> 63u64 != 0u64 {
@@ -63,7 +63,7 @@ fun WriteJsonTextInto(sb: StringBuilder, v: Value, depth: I64) -> Bool ! String 
 				}
 				let keyStr = match entries[i].0.UnwrapTags() {
 					.Str(k) => k
-					_ => return .Err("msgpack: JSON object keys must be strings")
+					_ => return .Err(MsgpackError.New(.Unsupported, "msgpack: JSON object keys must be strings"))
 				}
 				AppendEscapedJsonString(sb, keyStr)
 				sb.AppendByte(b':')
@@ -75,14 +75,14 @@ fun WriteJsonTextInto(sb: StringBuilder, v: Value, depth: I64) -> Bool ! String 
 		.Tag(_, inner) => {
 			_ = try WriteJsonTextInto(sb, *inner, depth + 1)
 		}
-		.Bin(_) => return .Err("msgpack: binary payload cannot be serialized directly to JSON")
-		.Ext(_, _) => return .Err("msgpack: extension payload cannot be serialized directly to JSON")
+		.Bin(_) => return .Err(MsgpackError.New(.Unsupported, "msgpack: binary payload cannot be serialized directly to JSON"))
+		.Ext(_, _) => return .Err(MsgpackError.New(.Unsupported, "msgpack: extension payload cannot be serialized directly to JSON"))
 	}
 	.Ok(true)
 }
 
 /// Serializes `v` into compact RFC 8259 JSON text (supporting `Float` and full `U64` range).
-pub fun ToJson(v: Value) -> String ! String {
+pub fun ToJson(v: Value) -> String ! MsgpackError {
 	var sb = StringBuilder.New()
 	_ = try WriteJsonTextInto(sb, v, 0)
 	.Ok(sb.Build())
