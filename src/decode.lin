@@ -1,0 +1,515 @@
+import bytes as byteutil
+
+import core.math
+
+import std.json
+
+fun WriteCborHeader(out: List[U8], major: U8, val: U64) {
+	let prefix = major << 5u8
+	if val <= 23u64 {
+		out.Push(prefix | val as U8)
+	} else if val <= 0xFFu64 {
+		out.Push(prefix | 24u8)
+		out.Push(val as U8)
+	} else if val <= 0xFFFFu64 {
+		out.Push(prefix | 25u8)
+		WriteBeU16(out, val as U16)
+	} else if val <= MAX_U32_AS_U64 {
+		out.Push(prefix | 26u8)
+		WriteBeU32(out, val as U32)
+	} else {
+		out.Push(prefix | 27u8)
+		WriteBeU64(out, val)
+	}
+}
+
+fun EncodeCborFloatPreferred(out: List[U8], f: F64) {
+	let bits64 = F64ToBits(f)
+	if let .Some(h16) = TryF64BitsToF16Exact(bits64) {
+		out.Push(0xF9u8)
+		WriteBeU16(out, h16)
+		return
+	}
+	if let .Some(b32) = TryF64BitsToF32Exact(bits64) {
+		out.Push(0xFAu8)
+		WriteBeU32(out, b32)
+		return
+	}
+	out.Push(0xFBu8)
+	WriteBeU64(out, bits64)
+}
+
+fun EncodeCborInto(out: List[U8], v: Value, depth: I64) -> Bool ! String {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err("cbor: maximum nesting depth exceeded")
+	}
+	match v {
+		.Nil => out.Push(CBOR_NULL)
+		.Bool(b) => out.Push(if b { CBOR_TRUE } else { CBOR_FALSE })
+		.Uint(u) => WriteCborHeader(out, 0u8, u)
+		.Int(n) => {
+			if n >= 0 {
+				WriteCborHeader(out, 0u8, n as U64)
+			} else {
+				// RFC 8949 Major Type 1: value = -1 - arg => arg = (-1 - n) = ~(n as U64)
+				let arg = n as U64 ^ 0xFFFFFFFFFFFFFFFFu64
+				WriteCborHeader(out, 1u8, arg)
+			}
+		}
+		.Bin(data) => {
+			WriteCborHeader(out, 2u8, data.Len() as U64)
+			out.AppendAll(data)
+		}
+		.Str(s) => {
+			WriteCborHeader(out, 3u8, s.Len() as U64)
+			out.AppendSlice(s.Bytes())
+		}
+		.Array(items) => {
+			WriteCborHeader(out, 4u8, items.Len() as U64)
+			for item in items {
+				_ = try EncodeCborInto(out, item, depth + 1)
+			}
+		}
+		.Map(entries) => {
+			WriteCborHeader(out, 5u8, entries.Len() as U64)
+			for pair in entries {
+				_ = try EncodeCborInto(out, pair.0, depth + 1)
+				_ = try EncodeCborInto(out, pair.1, depth + 1)
+			}
+		}
+		.Tag(tag, inner) => {
+			WriteCborHeader(out, 6u8, tag)
+			_ = try EncodeCborInto(out, *inner, depth + 1)
+		}
+		.Float(f) => EncodeCborFloatPreferred(out, f)
+		.Simple(sv) => {
+			if sv <= 19u8 {
+				out.Push(0xE0u8 | sv)
+			} else if sv == 20u8 {
+				out.Push(CBOR_FALSE)
+			} else if sv == 21u8 {
+				out.Push(CBOR_TRUE)
+			} else if sv == 22u8 {
+				out.Push(CBOR_NULL)
+			} else if sv == 23u8 {
+				out.Push(CBOR_UNDEFINED)
+			} else if sv < 32u8 {
+				return .Err("cbor: simple values 24..31 are reserved by RFC 8949")
+			} else {
+				out.Push(CBOR_SIMPLE1)
+				out.Push(sv)
+			}
+		}
+		.Ext(_, _) => {
+			return .Err("cbor: MessagePack Ext cannot be encoded directly as CBOR; use Value.Tag instead")
+		}
+	}
+	.Ok(true)
+}
+
+/// Serializes `v` into RFC 8949 CBOR using preferred shortest integer and IEEE-754 float widths.
+pub fun EncodeCbor(v: Value) -> List[U8] ! String {
+	let estimated = EstimateCborSize(v, 0)
+	var out: List[U8] = List[U8].WithCapacity(estimated)
+	_ = try EncodeCborInto(out, v, 0)
+	.Ok(out)
+}
+
+fun ReadCborArg(data: List[U8], ai: U8, posAfterIb: I64) -> struct(U64, I64) ! String {
+	if ai <= 23u8 { return .Ok(.(ai as U64, posAfterIb)) }
+	if ai == 24u8 {
+		if posAfterIb >= data.Len() { return .Err("cbor: truncated 1-byte argument") }
+		return .Ok(.(data[posAfterIb] as U64, posAfterIb + 1))
+	}
+	if ai == 25u8 {
+		if posAfterIb + 2 > data.Len() {
+			return .Err("cbor: truncated 2-byte argument")
+		}
+		return .Ok(.(ReadBeU16(data, posAfterIb) as U64, posAfterIb + 2))
+	}
+	if ai == 26u8 {
+		if posAfterIb + 4 > data.Len() {
+			return .Err("cbor: truncated 4-byte argument")
+		}
+		return .Ok(.(ReadBeU32(data, posAfterIb) as U64, posAfterIb + 4))
+	}
+	if ai == 27u8 {
+		if posAfterIb + 8 > data.Len() {
+			return .Err("cbor: truncated 8-byte argument")
+		}
+		return .Ok(.(ReadBeU64(data, posAfterIb), posAfterIb + 8))
+	}
+	if ai >= 28u8 && ai <= 30u8 {
+		return .Err("cbor: reserved additional information (28..30)")
+	}
+	.Err("cbor: invalid indefinite length indicator")
+}
+
+fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, I64) ! String {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err("cbor: maximum nesting depth exceeded")
+	}
+	if offset < 0 { return .Err("cbor: negative decode offset") }
+	if offset >= data.Len() { return .Err("cbor: unexpected end of input") }
+
+	let ib = data[offset]
+	let major = ib >> 5u8 & 0x07u8
+	let ai = ib & 0x1Fu8
+	let next = offset + 1
+
+	// Major type 0: unsigned integer
+	if major == 0u8 {
+		let arg = try ReadCborArg(data, ai, next)
+		if arg.0 <= MAX_I64_AS_U64 { return .Ok(.(Value.Int(arg.0 as I64), arg.1)) }
+		return .Ok(.(Value.Uint(arg.0), arg.1))
+	}
+
+	// Major type 1: negative integer (-1 - n)
+	if major == 1u8 {
+		let arg = try ReadCborArg(data, ai, next)
+		if arg.0 > MAX_I64_AS_U64 {
+			return .Err("cbor: negative integer overflows I64")
+		}
+		let negBits = arg.0 ^ 0xFFFFFFFFFFFFFFFFu64
+		return .Ok(.(Value.Int(negBits as I64), arg.1))
+	}
+
+	// Major type 2: byte string (definite or indefinite 0x5f ... 0xff)
+	if major == 2u8 {
+		if ai == 31u8 {
+			let acc: List[U8] = []
+			var pos = next
+			for true {
+				if pos >= data.Len() {
+					return .Err("cbor: unterminated indefinite byte string")
+				}
+				if data[pos] == 0xFFu8 {
+					pos += 1
+					break
+				}
+				let chunkIb = data[pos]
+				let chunkMajor = chunkIb >> 5u8 & 0x07u8
+				let chunkAi = chunkIb & 0x1Fu8
+				if chunkMajor != 2u8 || chunkAi == 31u8 {
+					return .Err("cbor: indefinite byte string chunk must be definite-length byte string")
+				}
+				let chunkArg = try ReadCborArg(data, chunkAi, pos + 1)
+				let rem = (data.Len() - chunkArg.1) as U64
+				if chunkArg.0 > rem {
+					return .Err("cbor: truncated indefinite byte string chunk")
+				}
+				let chunkLen = chunkArg.0 as I64
+				let chunkEnd = chunkArg.1 + chunkLen
+				acc.AppendSlice(data[chunkArg.1..chunkEnd])
+				pos = chunkEnd
+			}
+			return .Ok(.(Value.Bin(acc), pos))
+		}
+		let arg = try ReadCborArg(data, ai, next)
+		let rem = (data.Len() - arg.1) as U64
+		if arg.0 > rem { return .Err("cbor: truncated byte string") }
+		let endPos = arg.1 + arg.0 as I64
+		let payload: List[U8] = List[U8].WithCapacity(arg.0 as I64)
+		payload.AppendSlice(data[arg.1..endPos])
+		return .Ok(.(Value.Bin(payload), endPos))
+	}
+
+	// Major type 3: UTF-8 text string (definite or indefinite 0x7f ... 0xff)
+	if major == 3u8 {
+		if ai == 31u8 {
+			var sb = StringBuilder.New()
+			var pos = next
+			for true {
+				if pos >= data.Len() {
+					return .Err("cbor: unterminated indefinite text string")
+				}
+				if data[pos] == 0xFFu8 {
+					pos += 1
+					break
+				}
+				let chunkIb = data[pos]
+				let chunkMajor = chunkIb >> 5u8 & 0x07u8
+				let chunkAi = chunkIb & 0x1Fu8
+				if chunkMajor != 3u8 || chunkAi == 31u8 {
+					return .Err("cbor: indefinite text string chunk must be definite-length text string")
+				}
+				let chunkArg = try ReadCborArg(data, chunkAi, pos + 1)
+				let rem = (data.Len() - chunkArg.1) as U64
+				if chunkArg.0 > rem {
+					return .Err("cbor: truncated indefinite text string chunk")
+				}
+				let chunkEnd = chunkArg.1 + chunkArg.0 as I64
+				if !byteutil.IsValidUtf8Range(data, chunkArg.1, chunkEnd) {
+					return .Err("cbor: invalid UTF-8 in indefinite text string chunk")
+				}
+				var k = chunkArg.1
+				for k < chunkEnd {
+					sb.AppendByte(data[k])
+					k += 1
+				}
+				pos = chunkEnd
+			}
+			return .Ok(.(Value.Str(sb.Build()), pos))
+		}
+		let arg = try ReadCborArg(data, ai, next)
+		let rem = (data.Len() - arg.1) as U64
+		if arg.0 > rem { return .Err("cbor: truncated text string") }
+		let endPos = arg.1 + arg.0 as I64
+		if !byteutil.IsValidUtf8Range(data, arg.1, endPos) {
+			return .Err("cbor: invalid UTF-8 in text string")
+		}
+		return .Ok(.(Value.Str(String.FromBytes(data[arg.1..endPos])), endPos))
+	}
+
+	// Major type 4: array (definite or indefinite 0x9f ... 0xff)
+	if major == 4u8 {
+		let items: List[Value] = []
+		if ai == 31u8 {
+			var pos = next
+			for true {
+				if pos >= data.Len() { return .Err("cbor: unterminated indefinite array") }
+				if data[pos] == 0xFFu8 {
+					pos += 1
+					break
+				}
+				let elem = try DecodeCborAtDepth(data, pos, depth + 1)
+				items.Push(elem.0)
+				pos = elem.1
+			}
+			return .Ok(.(Value.Array(items), pos))
+		}
+		let arg = try ReadCborArg(data, ai, next)
+		let rem = (data.Len() - arg.1) as U64
+		if arg.0 > rem { return .Err("cbor: truncated array payload") }
+		let count = arg.0 as I64
+		items.Reserve(InitialContainerCapacity(count))
+		var pos = arg.1
+		var i: I64 = 0
+		for i < count {
+			let elem = try DecodeCborAtDepth(data, pos, depth + 1)
+			items.Push(elem.0)
+			pos = elem.1
+			i += 1
+		}
+		return .Ok(.(Value.Array(items), pos))
+	}
+
+	// Major type 5: map (definite or indefinite 0xbf ... 0xff)
+	if major == 5u8 {
+		let entries: List[struct(Value, Value)] = []
+		if ai == 31u8 {
+			var pos = next
+			for true {
+				if pos >= data.Len() { return .Err("cbor: unterminated indefinite map") }
+				if data[pos] == 0xFFu8 {
+					pos += 1
+					break
+				}
+				let k = try DecodeCborAtDepth(data, pos, depth + 1)
+				if k.1 >= data.Len() { return .Err("cbor: truncated indefinite map value") }
+				if data[k.1] == 0xFFu8 {
+					return .Err("cbor: odd item count before break in indefinite map")
+				}
+				let v = try DecodeCborAtDepth(data, k.1, depth + 1)
+				entries.Push(.(k.0, v.0))
+				pos = v.1
+			}
+			return .Ok(.(Value.Map(entries), pos))
+		}
+		let arg = try ReadCborArg(data, ai, next)
+		let maxPairs = ((data.Len() - arg.1) / 2) as U64
+		if arg.0 > maxPairs { return .Err("cbor: truncated map payload") }
+		let count = arg.0 as I64
+		entries.Reserve(InitialContainerCapacity(count))
+		var pos = arg.1
+		var i: I64 = 0
+		for i < count {
+			let k = try DecodeCborAtDepth(data, pos, depth + 1)
+			let v = try DecodeCborAtDepth(data, k.1, depth + 1)
+			entries.Push(.(k.0, v.0))
+			pos = v.1
+			i += 1
+		}
+		return .Ok(.(Value.Map(entries), pos))
+	}
+
+	// Major type 6: semantic tag
+	if major == 6u8 {
+		let arg = try ReadCborArg(data, ai, next)
+		let inner = try DecodeCborAtDepth(data, arg.1, depth + 1)
+		return .Ok(.(Value.Tag(arg.0, box inner.0), inner.1))
+	}
+
+	// Major type 7: simple values and IEEE-754 floats
+	if ai <= 19u8 { return .Ok(.(Value.Simple(ai), next)) }
+	if ai == 20u8 { return .Ok(.(Value.Bool(false), next)) }
+	if ai == 21u8 { return .Ok(.(Value.Bool(true), next)) }
+	if ai == 22u8 { return .Ok(.(Value.Nil, next)) }
+	if ai == 23u8 { return .Ok(.(Value.Simple(23u8), next)) }
+	if ai == 24u8 {
+		if next >= data.Len() { return .Err("cbor: truncated 1-byte simple value") }
+		let sv = data[next]
+		if sv < 32u8 { return .Err("cbor: malformed two-byte simple value (< 32)") }
+		return .Ok(.(Value.Simple(sv), next + 1))
+	}
+	if ai == 25u8 {
+		if next + 2 > data.Len() { return .Err("cbor: truncated float16") }
+		let h16 = ReadBeU16(data, next)
+		return .Ok(.(Value.Float(DecodeFloat16Bits(h16)), next + 2))
+	}
+	if ai == 26u8 {
+		if next + 4 > data.Len() { return .Err("cbor: truncated float32") }
+		let b32 = ReadBeU32(data, next)
+		return .Ok(.(Value.Float(DecodeFloat32Bits(b32)), next + 4))
+	}
+	if ai == 27u8 {
+		if next + 8 > data.Len() { return .Err("cbor: truncated float64") }
+		let b64 = ReadBeU64(data, next)
+		return .Ok(.(Value.Float(F64FromBits(b64)), next + 8))
+	}
+	if ai >= 28u8 && ai <= 30u8 {
+		return .Err("cbor: reserved major type 7 additional info (28..30)")
+	}
+	.Err("cbor: unexpected break stop code 0xff")
+}
+
+/// Decodes a single RFC 8949 CBOR data item starting at `offset`, returning `.(value, nextOffset)`.
+pub fun DecodeCborAt(data: List[U8], offset: I64) -> struct(Value, I64) ! String {
+	DecodeCborAtDepth(data, offset, 0)
+}
+
+/// Decodes a single RFC 8949 CBOR data item consuming all of `data`, rejecting truncated payloads and trailing bytes.
+pub fun DecodeCbor(data: List[U8]) -> Value ! String {
+	let res = try DecodeCborAtDepth(data, 0, 0)
+	if res.1 != data.Len() {
+		return .Err("cbor: trailing bytes after top-level data item")
+	}
+	.Ok(res.0)
+}
+
+// ============================================================================
+// `std.json` Value Bridge & Full RFC 8259 JSON Text Bridge
+// ============================================================================
+
+/// Converts a `std.json.JsonValue` tree into a `msgpack.Value`.
+pub fun FromJsonValue(j: json.JsonValue) -> Value {
+	match j {
+		.Null => Value.Nil
+		.Bool(b) => Value.Bool(b)
+		.Int(n) => Value.Int(n)
+		.Float(f) => Value.Float(f)
+		.Str(s) => Value.Str(s)
+		.Arr(items) => {
+			let out: List[Value] = List[Value].WithCapacity(items.Len())
+			for item in items {
+				out.Push(FromJsonValue(item))
+			}
+			Value.Array(out)
+		}
+		.Obj(entries) => {
+			let out: List[struct(Value, Value)] = List[struct(Value, Value)].WithCapacity(entries.Len())
+			for k, val in entries {
+				out.Push(.(Value.Str(k), FromJsonValue(val)))
+			}
+			Value.Map(out)
+		}
+	}
+}
+
+/// Converts a `msgpack.Value` into a `std.json.JsonValue`, returning an error on types incompatible with `std.json.JsonValue`
+/// (such as non-string map keys, non-finite floats, `Uint > I64_MAX`, or raw binary/ext payloads).
+pub fun ToJsonValue(v: Value) -> json.JsonValue ! String {
+	match v {
+		.Nil => .Ok(json.JsonValue.Null)
+		.Simple(sv) => {
+			if sv == 23u8 {
+				.Ok(json.JsonValue.Null)
+			} else {
+				.Err("msgpack: unassigned CBOR Simple value cannot convert to std.json.JsonValue")
+			}
+		}
+		.Bool(b) => .Ok(json.JsonValue.Bool(b))
+		.Int(n) => .Ok(json.JsonValue.Int(n))
+		.Uint(u) => {
+			if u <= MAX_I64_AS_U64 {
+				.Ok(json.JsonValue.Int(u as I64))
+			} else {
+				.Err("msgpack: Uint exceeds I64 range of std.json.JsonValue")
+			}
+		}
+		.Float(f) => {
+			let bits = F64ToBits(f)
+			if IsNanBits64(bits) || IsInfiniteBits64(bits) {
+				return .Err("msgpack: non-finite Float cannot convert to JSON")
+			}
+			.Ok(json.JsonValue.Float(f))
+		}
+		.Str(s) => .Ok(json.JsonValue.Str(s))
+		.Array(items) => {
+			let out: List[json.JsonValue] = List[json.JsonValue].WithCapacity(items.Len())
+			for item in items {
+				out.Push(try ToJsonValue(item))
+			}
+			.Ok(json.JsonValue.Arr(out))
+		}
+		.Map(entries) => {
+			let out: Map[String, json.JsonValue] = Map[String, json.JsonValue].WithCapacity(entries.Len())
+			for pair in entries {
+				let keyStr = match pair.0.UnwrapTags() {
+					.Str(k) => k
+					_ => return .Err("msgpack: JSON object keys must be strings")
+				}
+				if out.Has(keyStr) {
+					return .Err("msgpack: duplicate object key \"" + keyStr + "\" cannot convert to std.json.JsonValue")
+				}
+				let jv = try ToJsonValue(pair.1)
+				out.Set(keyStr, jv)
+			}
+			.Ok(json.JsonValue.Obj(out))
+		}
+		.Tag(_, inner) => ToJsonValue(*inner)
+		.Bin(_) => .Err("msgpack: binary payload cannot convert directly to std.json.JsonValue")
+		.Ext(_, _) => .Err("msgpack: extension payload cannot convert directly to std.json.JsonValue")
+	}
+}
+
+fun AppendEscapedJsonString(sb: StringBuilder, s: String) {
+	sb.AppendByte(b'"')
+	let n = s.Len()
+	var segStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		if b == b'"' || b == b'\\' || b < 0x20u8 {
+			if i > segStart {
+				sb.Append(s.Slice(segStart, i))
+			}
+			if b == b'"' {
+				sb.Append("\\\"")
+			} else if b == b'\\' {
+				sb.Append("\\\\")
+			} else if b == 0x08u8 {
+				sb.Append("\\b")
+			} else if b == 0x0Cu8 {
+				sb.Append("\\f")
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else {
+				let v = b as I64
+				sb.Append("\\u00")
+				sb.AppendByte(JSON_HEX_DIGITS[v >> 4 & 15])
+				sb.AppendByte(JSON_HEX_DIGITS[v & 15])
+			}
+			segStart = i + 1
+		}
+		i += 1
+	}
+	if n > segStart {
+		sb.Append(s.Slice(segStart, n))
+	}
+	sb.AppendByte(b'"')
+}

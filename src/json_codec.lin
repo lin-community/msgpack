@@ -1,0 +1,437 @@
+import bytes as byteutil
+
+import core.math
+
+import std.json
+
+def StrictJsonReader {
+	fun SkipWs(var self) {
+		for self.pos < self.src.Len() {
+			let b = self.src.ByteAt(self.pos)
+			if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+				self.pos += 1
+			} else {
+				break
+			}
+		}
+	}
+
+	fun ReadHex4(var self) -> U32 ! String {
+		if self.pos + 4 > self.src.Len() {
+			return .Err("json: truncated \\uXXXX escape")
+		}
+		var acc: U32 = 0u32
+		var i: I64 = 0
+		for i < 4 {
+			let d = match byteutil.HexNibble(self.src.ByteAt(self.pos + i)) {
+				.Some(v) => v
+				.None => return .Err("json: invalid hex digit in \\uXXXX escape")
+			}
+			acc = acc << 4u32 | d as U32
+			i += 1
+		}
+		self.pos += 4
+		.Ok(acc)
+	}
+
+	fun ParseStringRaw(var self) -> String ! String {
+		let n = self.src.Len()
+		if self.pos >= n || self.src.ByteAt(self.pos) != b'"' {
+			return .Err("json: expected '\"'")
+		}
+		self.pos += 1
+		let contentStart = self.pos
+		var segStart = self.pos
+		var hasEscape = false
+		var sb = StringBuilder.New()
+		for self.pos < n {
+			let b = self.src.ByteAt(self.pos)
+			if b == b'"' {
+				let endPos = self.pos
+				self.pos += 1
+				let built = if hasEscape {
+					if endPos > segStart {
+						sb.Append(self.src.Slice(segStart, endPos))
+					}
+					sb.Build()
+				} else {
+					self.src.Slice(contentStart, endPos)
+				}
+				if !IsValidUtf8(built) { return .Err("json: invalid UTF-8 in string") }
+				return .Ok(built)
+			}
+			if b < 0x20u8 { return .Err("json: unescaped control character in string") }
+			if b == b'\\' {
+				hasEscape = true
+				if self.pos > segStart {
+					sb.Append(self.src.Slice(segStart, self.pos))
+				}
+				self.pos += 1
+				if self.pos >= n { return .Err("json: truncated escape sequence") }
+				let esc = self.src.ByteAt(self.pos)
+				self.pos += 1
+				if esc == b'"' {
+					sb.AppendByte(b'"')
+				} else if esc == b'\\' {
+					sb.AppendByte(b'\\')
+				} else if esc == b'/' {
+					sb.AppendByte(b'/')
+				} else if esc == b'b' {
+					sb.AppendByte(0x08u8)
+				} else if esc == b'f' {
+					sb.AppendByte(0x0Cu8)
+				} else if esc == b'n' {
+					sb.AppendByte(b'\n')
+				} else if esc == b'r' {
+					sb.AppendByte(b'\r')
+				} else if esc == b't' {
+					sb.AppendByte(b'\t')
+				} else if esc == b'u' {
+					let u1 = try self.ReadHex4()
+					if u1 >= 0xD800u32 && u1 <= 0xDBFFu32 {
+						if self.pos + 2 > n || self.src.ByteAt(self.pos) != b'\\' || self.src.ByteAt(self.pos + 1) != b'u' {
+							return .Err("json: unpaired high UTF-16 surrogate")
+						}
+						self.pos += 2
+						let u2 = try self.ReadHex4()
+						if u2 < 0xDC00u32 || u2 > 0xDFFFu32 {
+							return .Err("json: invalid low UTF-16 surrogate")
+						}
+						let cp = 0x10000u32 + (u1 - 0xD800u32 << 10u32 | u2 - 0xDC00u32)
+						_ = AppendUtf8Codepoint(sb, cp)
+					} else if u1 >= 0xDC00u32 && u1 <= 0xDFFFu32 {
+						return .Err("json: unexpected lone low UTF-16 surrogate")
+					} else {
+						_ = AppendUtf8Codepoint(sb, u1)
+					}
+				} else {
+					return .Err("json: unknown escape character")
+				}
+				segStart = self.pos
+			} else {
+				self.pos += 1
+			}
+		}
+		.Err("json: unterminated string literal")
+	}
+
+	fun ParseNumber(var self) -> Value ! String {
+		let start = self.pos
+		var neg = false
+		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'-' {
+			neg = true
+			self.pos += 1
+		}
+		if self.pos >= self.src.Len() { return .Err("json: invalid number") }
+
+		let first = self.src.ByteAt(self.pos)
+		if first == b'0' {
+			self.pos += 1
+			if self.pos < self.src.Len() {
+				let afterZero = self.src.ByteAt(self.pos)
+				if afterZero >= b'0' && afterZero <= b'9' {
+					return .Err("json: leading zeros are not permitted")
+				}
+			}
+		} else if first >= b'1' && first <= b'9' {
+			for self.pos < self.src.Len() {
+				let d = self.src.ByteAt(self.pos)
+				if d >= b'0' && d <= b'9' {
+					self.pos += 1
+				} else {
+					break
+				}
+			}
+		} else {
+			return .Err("json: invalid number")
+		}
+
+		var isFloat = false
+		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'.' {
+			isFloat = true
+			self.pos += 1
+			let fracStart = self.pos
+			for self.pos < self.src.Len() {
+				let d = self.src.ByteAt(self.pos)
+				if d >= b'0' && d <= b'9' {
+					self.pos += 1
+				} else {
+					break
+				}
+			}
+			if self.pos == fracStart {
+				return .Err("json: expected digit after decimal point")
+			}
+		}
+
+		if self.pos < self.src.Len() {
+			let eb = self.src.ByteAt(self.pos)
+			if eb == b'e' || eb == b'E' {
+				isFloat = true
+				self.pos += 1
+				if self.pos < self.src.Len() {
+					let sbSign = self.src.ByteAt(self.pos)
+					if sbSign == b'+' || sbSign == b'-' {
+						self.pos += 1
+					}
+				}
+				let expStart = self.pos
+				for self.pos < self.src.Len() {
+					let d = self.src.ByteAt(self.pos)
+					if d >= b'0' && d <= b'9' {
+						self.pos += 1
+					} else {
+						break
+					}
+				}
+				if self.pos == expStart { return .Err("json: expected exponent digits") }
+			}
+		}
+
+		let end = self.pos
+		if !isFloat {
+			var idx = if neg { start + 1 } else { start }
+			var mag: U64 = 0u64
+			var overflow = false
+			for idx < end {
+				let digit = (self.src.ByteAt(idx) - b'0') as U64
+				if mag > (0xFFFFFFFFFFFFFFFFu64 - digit) / 10u64 {
+					overflow = true
+					break
+				}
+				mag = mag * 10u64 + digit
+				idx += 1
+			}
+			if !overflow {
+				if !neg {
+					if mag <= MAX_I64_AS_U64 { return .Ok(Value.Int(mag as I64)) }
+					return .Ok(Value.Uint(mag))
+				}
+				if mag == 0u64 { return .Ok(Value.Int(0)) }
+				if mag <= MAX_I64_AS_U64 { return .Ok(Value.Int(0 - mag as I64)) }
+				if mag == MIN_I64_AS_U64 { return .Ok(Value.Int(MIN_I64_AS_U64 as I64)) }
+			}
+		}
+
+		// Parse floating-point value from validated slice [start..end]
+		var idx = if neg { start + 1 } else { start }
+		var sig: U64 = 0u64
+		var sigDigits: I64 = 0
+		var decExp: I64 = 0
+		var inFrac = false
+
+		for idx < end {
+			let c = self.src.ByteAt(idx)
+			if c == b'.' {
+				inFrac = true
+				idx += 1
+				continue
+			}
+			if c == b'e' || c == b'E' {
+				idx += 1
+				break
+			}
+			let d = (c - b'0') as U64
+			if sigDigits < 19 {
+				if sig != 0u64 || d != 0u64 {
+					sig = sig * 10u64 + d
+					sigDigits += 1
+				}
+				if inFrac {
+					decExp -= 1
+				}
+			} else if !inFrac {
+				decExp += 1
+			}
+			idx += 1
+		}
+
+		if idx < end {
+			var expNeg = false
+			let signC = self.src.ByteAt(idx)
+			if signC == b'-' {
+				expNeg = true
+				idx += 1
+			} else if signC == b'+' {
+				idx += 1
+			}
+			var parsedExp: I64 = 0
+			for idx < end {
+				let d = (self.src.ByteAt(idx) - b'0') as I64
+				if parsedExp < 1000000 {
+					parsedExp = parsedExp * 10 + d
+				}
+				idx += 1
+			}
+			if expNeg {
+				decExp -= parsedExp
+			} else {
+				decExp += parsedExp
+			}
+		}
+
+		if sig == 0u64 {
+			if neg { return .Ok(Value.Float(F64FromBits(0x8000000000000000u64))) }
+			return .Ok(Value.Float(0.0))
+		}
+
+		var fVal = sig as F64
+		if decExp > 308 {
+			var rem = decExp
+			for rem > 0 {
+				let step = math.MinI64(rem, 100)
+				fVal *= Pow10F64(step)
+				rem -= step
+			}
+		} else if decExp < -308 {
+			var rem = 0 - decExp
+			for rem > 0 {
+				let step = math.MinI64(rem, 100)
+				fVal /= Pow10F64(step)
+				rem -= step
+			}
+		} else if decExp >= 0 {
+			fVal *= Pow10F64(decExp)
+		} else {
+			fVal /= Pow10F64(0 - decExp)
+		}
+
+		if neg {
+			fVal = 0.0 - fVal
+		}
+		.Ok(Value.Float(fVal))
+	}
+
+	fun ParseValue(var self, depth: I64) -> Value ! String {
+		if depth > MAX_NESTING_DEPTH {
+			return .Err("json: maximum nesting depth exceeded")
+		}
+		self.SkipWs()
+		if self.pos >= self.src.Len() { return .Err("json: unexpected end of input") }
+		let b = self.src.ByteAt(self.pos)
+		if b == b'n' {
+			if self.pos + 4 <= self.src.Len() && self.src.Slice(self.pos, self.pos + 4) == "null" {
+				self.pos += 4
+				return .Ok(Value.Nil)
+			}
+			return .Err("json: invalid literal")
+		}
+		if b == b't' {
+			if self.pos + 4 <= self.src.Len() && self.src.Slice(self.pos, self.pos + 4) == "true" {
+				self.pos += 4
+				return .Ok(Value.Bool(true))
+			}
+			return .Err("json: invalid literal")
+		}
+		if b == b'f' {
+			if self.pos + 5 <= self.src.Len() && self.src.Slice(self.pos, self.pos + 5) == "false" {
+				self.pos += 5
+				return .Ok(Value.Bool(false))
+			}
+			return .Err("json: invalid literal")
+		}
+		if b == b'"' {
+			let s = try self.ParseStringRaw()
+			return .Ok(Value.Str(s))
+		}
+		if b == b'[' {
+			self.pos += 1
+			let items: List[Value] = []
+			self.SkipWs()
+			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b']' {
+				self.pos += 1
+				return .Ok(Value.Array(items))
+			}
+			for true {
+				let elem = try self.ParseValue(depth + 1)
+				items.Push(elem)
+				self.SkipWs()
+				if self.pos >= self.src.Len() { return .Err("json: unterminated array") }
+				let sep = self.src.ByteAt(self.pos)
+				if sep == b',' {
+					self.pos += 1
+				} else if sep == b']' {
+					self.pos += 1
+					break
+				} else {
+					return .Err("json: expected ',' or ']' in array")
+				}
+			}
+			return .Ok(Value.Array(items))
+		}
+		if b == b'{' {
+			self.pos += 1
+			let entries: List[struct(Value, Value)] = []
+			let seenKeys: Set[String] = Set[String].New()
+			self.SkipWs()
+			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'}' {
+				self.pos += 1
+				return .Ok(Value.Map(entries))
+			}
+			for true {
+				self.SkipWs()
+				let key = try self.ParseStringRaw()
+				if seenKeys.Has(key) {
+					return .Err("json: duplicate key \"" + key + "\" in object")
+				}
+				seenKeys.Add(key)
+				self.SkipWs()
+				if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b':' {
+					return .Err("json: expected ':' after object key")
+				}
+				self.pos += 1
+				let val = try self.ParseValue(depth + 1)
+				entries.Push(.(Value.Str(key), val))
+				self.SkipWs()
+				if self.pos >= self.src.Len() { return .Err("json: unterminated object") }
+				let sep = self.src.ByteAt(self.pos)
+				if sep == b',' {
+					self.pos += 1
+				} else if sep == b'}' {
+					self.pos += 1
+					break
+				} else {
+					return .Err("json: expected ',' or '}' in object")
+				}
+			}
+			return .Ok(Value.Map(entries))
+		}
+		if b == b'-' || b >= b'0' && b <= b'9' { return self.ParseNumber() }
+		.Err("json: unexpected character")
+	}
+}
+
+/// Parses an RFC 8259 JSON document string into a `msgpack.Value`.
+pub fun FromJson(jsonText: String) -> Value ! String {
+	var r = StrictJsonReader{ src: jsonText; pos: 0 }
+	let v = try r.ParseValue(0)
+	r.SkipWs()
+	if r.pos != jsonText.Len() {
+		return .Err("json: trailing characters after top-level value")
+	}
+	.Ok(v)
+}
+
+/// Parses RFC 8259 JSON text and encodes it into compact canonical MessagePack bytes.
+pub fun JsonToMsgpack(jsonText: String) -> List[U8] ! String {
+	let v = try FromJson(jsonText)
+	Encode(v)
+}
+
+/// Decodes MessagePack bytes and serializes the resulting value into compact RFC 8259 JSON text.
+pub fun MsgpackToJson(bytes: List[U8]) -> String ! String {
+	let v = try Decode(bytes)
+	ToJson(v)
+}
+
+/// Parses RFC 8259 JSON text and encodes it into RFC 8949 CBOR bytes.
+pub fun JsonToCbor(jsonText: String) -> List[U8] ! String {
+	let v = try FromJson(jsonText)
+	EncodeCbor(v)
+}
+
+/// Decodes RFC 8949 CBOR bytes and serializes the resulting value into compact RFC 8259 JSON text.
+pub fun CborToJson(bytes: List[U8]) -> String ! String {
+	let v = try DecodeCbor(bytes)
+	ToJson(v)
+}

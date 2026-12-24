@@ -1,0 +1,75 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with `std.json` interoperability.
+- `pub fun ToJson(v: Value) -> Result[String,String]` — Serializes `v` into compact RFC 8259 JSON text (supporting `Float` and full `U64` range).
+- `pub fun EncodeCbor(v: Value) -> Result[List[U8],String]` — Serializes `v` into RFC 8949 CBOR using preferred shortest integer and IEEE-754 float widths.
+- `pub fun DecodeCborAt(data: List[U8], offset: I64) -> Result[AnonPos(Value,I64),String]` — Decodes a single RFC 8949 CBOR data item starting at `offset`, returning `.(value, nextOffset)`.
+- `pub fun DecodeCbor(data: List[U8]) -> Result[Value,String]` — Decodes a single RFC 8949 CBOR data item consuming all of `data`, rejecting truncated payloads and trailing bytes.
+- `pub fun FromJsonValue(j: json.JsonValue) -> Value` — Converts a `std.json.JsonValue` tree into a `msgpack.Value`.
+- `pub fun ToJsonValue(v: Value) -> Result[json.JsonValue,String]` — Converts a `msgpack.Value` into a `std.json.JsonValue`, returning an error on types incompatible with `std.json.JsonValue`
+- `pub fun EncodeInto(out: List[U8], v: Value) -> Result[Unit,String]` — Appends compact canonical MessagePack wire bytes for `v` into `out`.
+- `pub fun Encode(v: Value) -> Result[List[U8],String]` — Serializes `v` into compact canonical MessagePack wire bytes.
+- `pub fun EncodeFloat32(f: F32) -> List[U8]` — Encodes a 32-bit IEEE-754 float explicitly using the 5-byte MessagePack `float 32` (`0xca`) format.
+- `pub fun DecodeAt(data: List[U8], offset: I64) -> Result[AnonPos(Value,I64),String]` — Decodes a single MessagePack value starting at `offset`, returning `.(value, nextOffset)` for streaming multi-message buffers.
+- `pub fun Decode(data: List[U8]) -> Result[Value,String]` — Decodes a single MessagePack value consuming all of `data`, rejecting truncated payloads and trailing bytes.
+- `pub fun FromJson(jsonText: String) -> Result[Value,String]` — Parses an RFC 8259 JSON document string into a `msgpack.Value`.
+- `pub fun JsonToMsgpack(jsonText: String) -> Result[List[U8],String]` — Parses RFC 8259 JSON text and encodes it into compact canonical MessagePack bytes.
+- `pub fun MsgpackToJson(bytes: List[U8]) -> Result[String,String]` — Decodes MessagePack bytes and serializes the resulting value into compact RFC 8259 JSON text.
+- `pub fun JsonToCbor(jsonText: String) -> Result[List[U8],String]` — Parses RFC 8259 JSON text and encodes it into RFC 8949 CBOR bytes.
+- `pub fun CborToJson(bytes: List[U8]) -> Result[String,String]` — Decodes RFC 8949 CBOR bytes and serializes the resulting value into compact RFC 8259 JSON text.
+- `pub enum Value { Nil Bool(Bool) Int(I64) Uint(U64) Float(F64) Str(String) Bin(List[U8]) Array(List[Value]) Map(List[AnonPos(Value,Value)]) Ext(I8, List[U8]) Tag(U64, ^Value) Simple(U8) }` — Dynamically typed binary value shared across MessagePack, RFC 8949 CBOR, and JSON bridges.
+- `pub fun F64ToBits(v: F64) -> U64` — Reinterprets an IEEE-754 `F64` as its raw 64-bit unsigned integer bit pattern.
+- `pub fun F64FromBits(bits: U64) -> F64` — Reinterprets a raw 64-bit unsigned integer bit pattern as an IEEE-754 `F64`.
+- `pub fun F32ToBits(v: F32) -> U32` — Reinterprets an IEEE-754 `F32` as its raw 32-bit unsigned integer bit pattern.
+- `pub fun F32FromBits(bits: U32) -> F32` — Reinterprets a raw 32-bit unsigned integer bit pattern as an IEEE-754 `F32`.
+- `pub fun DecodeFloat16Bits(half: U16) -> F64` — Converts a 16-bit IEEE-754 binary16 (half-precision) bit pattern into an exact `F64`.
+- `pub fun DecodeFloat32Bits(bits32: U32) -> F64` — Converts a 32-bit IEEE-754 binary32 (single-precision) bit pattern into an exact `F64`.
+- `pub fun StringToBytes(s: String) -> List[U8]` — Converts a `String`'s raw UTF-8 bytes into a `List[U8]` via `byteutil.FromStringBytes`.
+- `pub fun BytesToString(bytes: List[U8]) -> String` — Converts raw `bytes` into a `String` without UTF-8 validation via `byteutil.ToStringBytes`.
+- `pub fun EqualBytes(a: List[U8], b: List[U8]) -> Bool` — Returns `true` if `a` and `b` have identical byte length and contents using native `Slice[U8]` equality.
+- `pub fun HexEncodeBytes(bytes: List[U8]) -> String` — Encodes `bytes` as a lowercase hexadecimal string via `byteutil.BytesToHex`.
+- `pub fun HexDecodeBytes(hexStr: String) -> Result[List[U8],String]` — Decodes a hexadecimal string (ignoring optional ASCII whitespace) into a `List[U8]`.
+- `pub fun IsValidUtf8Slice(data: List[U8], start: I64, endExclusive: I64) -> Bool` — Validates that `data[start..endExclusive]` is strictly well-formed RFC 3629 UTF-8.
+- `pub fun IsValidUtf8(s: String) -> Bool` — Validates that `s` contains strictly well-formed RFC 3629 UTF-8 bytes without allocating.
+- `pub fun Timestamp(sec: I64, nsec: U32) -> Value` — Constructs a canonical MessagePack Timestamp (`ext -1`) value in 32-bit, 64-bit, or 96-bit layout.
+- `pub fun TimestampChecked(sec: I64, nsec: U32) -> Result[Value,String]` — Constructs a MessagePack Timestamp (`ext -1`) after checking `nsec <= 999_999_999`.
+- `pub fun DecodeTimestamp(v: Value) -> Option[AnonPos(I64,U32)]` — Decodes a MessagePack Timestamp (`ext -1` with 4-, 8-, or 12-byte payload) into `.(sec, nsec)`.
+- `pub fun Tagged(tag: U64, item: Value) -> Value` — Wraps `item` in a CBOR Major Type 6 semantic tag (`Value.Tag(tag, box item)`).
+- `pub fun FromStringMap(entries: List[AnonPos(String,Value)]) -> Value` — Builds a `Value.Map` from `(String, Value)` entries.
+- `pub fun Value.Kind(self) -> String` — Returns a lowercase type name describing this variant.
+- `pub fun Value.IsNil(self) -> Bool` — Returns `true` when this value is `Value.Nil`.
+- `pub fun Value.AsBool(self) -> Option[Bool]` — Extracts the boolean payload if this value is `Value.Bool`.
+- `pub fun Value.AsInt(self) -> Option[I64]` — Extracts an `I64` if this value is `Int` or a `Uint` within `0..=I64_MAX`.
+- `pub fun Value.AsUint(self) -> Option[U64]` — Extracts a `U64` if this value is `Uint` or a non-negative `Int`.
+- `pub fun Value.AsFloat(self) -> Option[F64]` — Extracts the `F64` payload if this value is `Value.Float`.
+- `pub fun Value.AsNumber(self) -> Option[F64]` — Extracts a numeric `F64` from `Float`, `Int`, or `Uint`.
+- `pub fun Value.AsStr(self) -> Option[String]` — Extracts the `String` payload if this value is `Value.Str`.
+- `pub fun Value.AsBin(self) -> Option[List[U8]]` — Extracts the byte list if this value is `Value.Bin`.
+- `pub fun Value.AsArray(self) -> Option[List[Value]]` — Extracts the element list if this value is `Value.Array`.
+- `pub fun Value.AsMap(self) -> Option[List[AnonPos(Value,Value)]]` — Extracts the key-value entry list if this value is `Value.Map`.
+- `pub fun Value.AsExt(self) -> Option[AnonPos(I8,List[U8])]` — Extracts `.(extType, payload)` if this value is `Value.Ext`.
+- `pub fun Value.AsTimestamp(self) -> Option[AnonPos(I64,U32)]` — Decodes `.(sec, nsec)` if this value is a valid MessagePack Timestamp (`ext -1`).
+- `pub fun Value.AsTag(self) -> Option[AnonPos(U64,Value)]` — Extracts `.(tag, inner)` if this value is `Value.Tag`.
+- `pub fun Value.Len(self) -> I64` — Returns the number of elements/entries/bytes for `Array`, `Map`, `Str`, `Bin`, or `Ext`.
+- `pub fun Value.At(self, idx: I64) -> Option[Value]` — Returns the element at `idx` if this value is `Value.Array` and `0 <= idx < len`.
+- `pub fun Value.Get(self, key: String) -> Option[Value]` — Looks up a string key (`Value.Str(key)`) inside a `Value.Map`.
+- `pub fun Value.GetByKey(self, key: Value) -> Option[Value]` — Looks up an arbitrary `Value` key (integer, binary, tuple, etc.) inside a `Value.Map`.
+- `pub fun Value.Has(self, key: String) -> Bool` — Returns `true` if this `Value.Map` contains string key `key`.
+- `pub fun Value.HasKey(self, key: Value) -> Bool` — Returns `true` if this `Value.Map` contains general key `key`.
+- `pub fun Value.UnwrapTags(self) -> Value` — Recursively removes CBOR `Value.Tag` wrappers, returning the underlying data tree.
+- `pub fun Value.Equals(self, other: Value) -> Bool` — Deep structural equality check (`NaN == NaN` is `true`, and non-negative `Int(n)` equals `Uint(n)`).
+

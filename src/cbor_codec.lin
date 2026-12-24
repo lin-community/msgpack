@@ -1,0 +1,142 @@
+import bytes as byteutil
+
+import core.math
+
+import std.json
+
+fun WriteJsonTextInto(sb: StringBuilder, v: Value, depth: I64) -> Bool ! String {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err("msgpack: maximum nesting depth exceeded")
+	}
+	match v {
+		.Nil => sb.Append("null")
+		.Simple(sv) => {
+			if sv == 23u8 {
+				sb.Append("null")
+			} else {
+				return .Err("msgpack: unassigned CBOR Simple value cannot be serialized to JSON")
+			}
+		}
+		.Bool(b) => sb.Append(if b { "true" } else { "false" })
+		.Int(n) => sb.AppendI64(n)
+		.Uint(u) => sb.AppendU64(u)
+		.Float(f) => {
+			let bits = F64ToBits(f)
+			if IsNanBits64(bits) || IsInfiniteBits64(bits) {
+				return .Err("msgpack: non-finite Float (NaN/Infinity) is not valid RFC 8259 JSON")
+			}
+			if f == 0.0 {
+				if bits >> 63u64 != 0u64 {
+					sb.Append("-0.0")
+				} else {
+					sb.Append("0.0")
+				}
+			} else {
+				let fsb = StringBuilder.New()
+				fsb.AppendF64(f)
+				let raw = fsb.Build()
+				sb.Append(raw)
+				if !raw.Contains(".") && !raw.Contains("e") && !raw.Contains("E") {
+					sb.Append(".0")
+				}
+			}
+		}
+		.Str(s) => AppendEscapedJsonString(sb, s)
+		.Array(items) => {
+			sb.AppendByte(b'[')
+			var i: I64 = 0
+			for i < items.Len() {
+				if i > 0 {
+					sb.AppendByte(b',')
+				}
+				_ = try WriteJsonTextInto(sb, items[i], depth + 1)
+				i += 1
+			}
+			sb.AppendByte(b']')
+		}
+		.Map(entries) => {
+			sb.AppendByte(b'{')
+			var i: I64 = 0
+			for i < entries.Len() {
+				if i > 0 {
+					sb.AppendByte(b',')
+				}
+				let keyStr = match entries[i].0.UnwrapTags() {
+					.Str(k) => k
+					_ => return .Err("msgpack: JSON object keys must be strings")
+				}
+				AppendEscapedJsonString(sb, keyStr)
+				sb.AppendByte(b':')
+				_ = try WriteJsonTextInto(sb, entries[i].1, depth + 1)
+				i += 1
+			}
+			sb.AppendByte(b'}')
+		}
+		.Tag(_, inner) => {
+			_ = try WriteJsonTextInto(sb, *inner, depth + 1)
+		}
+		.Bin(_) => return .Err("msgpack: binary payload cannot be serialized directly to JSON")
+		.Ext(_, _) => return .Err("msgpack: extension payload cannot be serialized directly to JSON")
+	}
+	.Ok(true)
+}
+
+/// Serializes `v` into compact RFC 8259 JSON text (supporting `Float` and full `U64` range).
+pub fun ToJson(v: Value) -> String ! String {
+	var sb = StringBuilder.New()
+	_ = try WriteJsonTextInto(sb, v, 0)
+	.Ok(sb.Build())
+}
+
+struct StrictJsonReader {
+	src: String
+	pos: I64
+}
+
+fun AppendUtf8Codepoint(sb: StringBuilder, cp: U32) -> Bool {
+	if cp <= 0x7Fu32 {
+		sb.AppendByte(cp as U8)
+		return true
+	}
+	if cp <= 0x7FFu32 {
+		sb.AppendByte((0xC0u32 | cp >> 6u32) as U8)
+		sb.AppendByte((0x80u32 | cp & 0x3Fu32) as U8)
+		return true
+	}
+	if cp >= 0xD800u32 && cp <= 0xDFFFu32 { return false }
+	if cp <= 0xFFFFu32 {
+		sb.AppendByte((0xE0u32 | cp >> 12u32) as U8)
+		sb.AppendByte((0x80u32 | cp >> 6u32 & 0x3Fu32) as U8)
+		sb.AppendByte((0x80u32 | cp & 0x3Fu32) as U8)
+		return true
+	}
+	if cp <= 0x10FFFFu32 {
+		sb.AppendByte((0xF0u32 | cp >> 18u32) as U8)
+		sb.AppendByte((0x80u32 | cp >> 12u32 & 0x3Fu32) as U8)
+		sb.AppendByte((0x80u32 | cp >> 6u32 & 0x3Fu32) as U8)
+		sb.AppendByte((0x80u32 | cp & 0x3Fu32) as U8)
+		return true
+	}
+	false
+}
+
+fun Pow10F64(exp: I64) -> F64 {
+	if exp == 0 { return 1.0 }
+	var e = if exp < 0 { 0 - exp } else { exp }
+	var acc = 1.0
+	var base = 10.0
+	for e > 0 {
+		if e & 1 != 0 {
+			acc *= base
+		}
+		e = e >> 1
+		if e > 0 {
+			base *= base
+		}
+	}
+	if exp < 0 {
+		1.0 / acc
+	} else {
+		acc
+	}
+}

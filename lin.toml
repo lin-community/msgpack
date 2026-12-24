@@ -1,6 +1,6 @@
 [package]
 name = "msgpack"
-version = "0.1.6"
+version = "0.1.7"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with std.json interoperability."
@@ -8,4 +8,4 @@ description_zh = "纯 Lin 实现的 MessagePack 与 RFC 8949 CBOR 二进制序�
 license = "Apache-2.0"
 
 [dependencies]
-"lin-community/bytes" = "^0.3.1"
+"lin-community/bytes" = ">=0.3.1"
