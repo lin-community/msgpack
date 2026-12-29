@@ -1,13 +1,10 @@
 import bytes as byteutil
-
-import core.math
-
 import std.json
 
 fun WriteCborHeader(out: List[U8], major: U8, val: U64) {
 	let prefix = major << 5u8
 	if val <= 23u64 {
-		out.Push(prefix | val as U8)
+		out.Push(prefix | (val as U8))
 	} else if val <= 0xFFu64 {
 		out.Push(prefix | 24u8)
 		out.Push(val as U8)
@@ -52,7 +49,7 @@ fun EncodeCborInto(out: List[U8], v: Value, depth: I64) -> Bool ! MsgpackError {
 				WriteCborHeader(out, 0u8, n as U64)
 			} else {
 				// RFC 8949 Major Type 1: value = -1 - arg => arg = (-1 - n) = ~(n as U64)
-				let arg = n as U64 ^ 0xFFFFFFFFFFFFFFFFu64
+				let arg = (n as U64) ^ 0xFFFFFFFFFFFFFFFFu64
 				WriteCborHeader(out, 1u8, arg)
 			}
 		}
@@ -101,7 +98,10 @@ fun EncodeCborInto(out: List[U8], v: Value, depth: I64) -> Bool ! MsgpackError {
 			}
 		}
 		.Ext(_, _) => {
-			return .Err(MsgpackError.New(.Unsupported, "cbor: MessagePack Ext cannot be encoded directly as CBOR; use Value.Tag instead"))
+			return .Err(MsgpackError.New(
+				.Unsupported,
+				"cbor: MessagePack Ext cannot be encoded directly as CBOR; use Value.Tag instead",
+			))
 		}
 	}
 	.Ok(true)
@@ -110,13 +110,15 @@ fun EncodeCborInto(out: List[U8], v: Value, depth: I64) -> Bool ! MsgpackError {
 /// Serializes `v` into RFC 8949 CBOR using preferred shortest integer and IEEE-754 float widths.
 pub fun EncodeCbor(v: Value) -> List[U8] ! MsgpackError {
 	let estimated = EstimateCborSize(v, 0)
-	var out: List[U8] = List[U8].WithCapacity(estimated)
+	let out: List[U8] = List[U8].WithCapacity(estimated)
 	_ = try EncodeCborInto(out, v, 0)
 	.Ok(out)
 }
 
 fun ReadCborArg(data: List[U8], ai: U8, posAfterIb: I64) -> struct(U64, I64) ! MsgpackError {
-	if ai <= 23u8 { return .Ok(.(ai as U64, posAfterIb)) }
+	if ai <= 23u8 {
+		return .Ok(.(ai as U64, posAfterIb))
+	}
 	if ai == 24u8 {
 		if posAfterIb >= data.Len() {
 			return .Err(MsgpackError.New(.Parse, "cbor: truncated 1-byte argument"))
@@ -159,14 +161,16 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 	}
 
 	let ib = data[offset]
-	let major = ib >> 5u8 & 0x07u8
+	let major = (ib >> 5u8) & 0x07u8
 	let ai = ib & 0x1Fu8
 	let next = offset + 1
 
 	// Major type 0: unsigned integer
 	if major == 0u8 {
 		let arg = try ReadCborArg(data, ai, next)
-		if arg.0 <= MAX_I64_AS_U64 { return .Ok(.(Value.Int(arg.0 as I64), arg.1)) }
+		if arg.0 <= MAX_I64_AS_U64 {
+			return .Ok(.(Value.Int(arg.0 as I64), arg.1))
+		}
 		return .Ok(.(Value.Uint(arg.0), arg.1))
 	}
 
@@ -194,7 +198,7 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 					break
 				}
 				let chunkIb = data[pos]
-				let chunkMajor = chunkIb >> 5u8 & 0x07u8
+				let chunkMajor = (chunkIb >> 5u8) & 0x07u8
 				let chunkAi = chunkIb & 0x1Fu8
 				if chunkMajor != 2u8 || chunkAi == 31u8 {
 					return .Err(MsgpackError.New(.Parse, "cbor: indefinite byte string chunk must be definite-length byte string"))
@@ -225,7 +229,7 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 	// Major type 3: UTF-8 text string (definite or indefinite 0x7f ... 0xff)
 	if major == 3u8 {
 		if ai == 31u8 {
-			var sb = StringBuilder.New()
+			let sb = StringBuilder.New()
 			var pos = next
 			for true {
 				if pos >= data.Len() {
@@ -236,7 +240,7 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 					break
 				}
 				let chunkIb = data[pos]
-				let chunkMajor = chunkIb >> 5u8 & 0x07u8
+				let chunkMajor = (chunkIb >> 5u8) & 0x07u8
 				let chunkAi = chunkIb & 0x1Fu8
 				if chunkMajor != 3u8 || chunkAi == 31u8 {
 					return .Err(MsgpackError.New(.Parse, "cbor: indefinite text string chunk must be definite-length text string"))
@@ -361,11 +365,21 @@ fun DecodeCborAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Value, 
 	}
 
 	// Major type 7: simple values and IEEE-754 floats
-	if ai <= 19u8 { return .Ok(.(Value.Simple(ai), next)) }
-	if ai == 20u8 { return .Ok(.(Value.Bool(false), next)) }
-	if ai == 21u8 { return .Ok(.(Value.Bool(true), next)) }
-	if ai == 22u8 { return .Ok(.(Value.Nil, next)) }
-	if ai == 23u8 { return .Ok(.(Value.Simple(23u8), next)) }
+	if ai <= 19u8 {
+		return .Ok(.(Value.Simple(ai), next))
+	}
+	if ai == 20u8 {
+		return .Ok(.(Value.Bool(false), next))
+	}
+	if ai == 21u8 {
+		return .Ok(.(Value.Bool(true), next))
+	}
+	if ai == 22u8 {
+		return .Ok(.(Value.Nil, next))
+	}
+	if ai == 23u8 {
+		return .Ok(.(Value.Simple(23u8), next))
+	}
 	if ai == 24u8 {
 		if next >= data.Len() {
 			return .Err(MsgpackError.New(.Parse, "cbor: truncated 1-byte simple value"))
@@ -421,8 +435,8 @@ pub fun DecodeCbor(data: List[U8]) -> Value ! MsgpackError {
 // `std.json` Value Bridge & Full RFC 8259 JSON Text Bridge
 // ============================================================================
 
-/// Converts a `std.json.JsonValue` tree into a `msgpack.Value`.
-pub fun FromJsonValue(j: json.JsonValue) -> Value {
+/// Converts a `std.json.Value` tree into a `msgpack.Value`.
+pub fun FromJsonValue(j: json.Value) -> Value {
 	match j {
 		.Null => Value.Nil
 		.Bool(b) => Value.Bool(b)
@@ -446,25 +460,25 @@ pub fun FromJsonValue(j: json.JsonValue) -> Value {
 	}
 }
 
-/// Converts a `msgpack.Value` into a `std.json.JsonValue`, returning an error on types incompatible with `std.json.JsonValue`
+/// Converts a `msgpack.Value` into a `std.json.Value`, returning an error on types incompatible with `std.json.Value`
 /// (such as non-string map keys, non-finite floats, `Uint > I64_MAX`, or raw binary/ext payloads).
-pub fun ToJsonValue(v: Value) -> json.JsonValue ! MsgpackError {
+pub fun ToJsonValue(v: Value) -> json.Value ! MsgpackError {
 	match v {
-		.Nil => .Ok(json.JsonValue.Null)
+		.Nil => .Ok(json.Value.Null)
 		.Simple(sv) => {
 			if sv == 23u8 {
-				.Ok(json.JsonValue.Null)
+				.Ok(json.Value.Null)
 			} else {
-				.Err(MsgpackError.New(.Unsupported, "msgpack: unassigned CBOR Simple value cannot convert to std.json.JsonValue"))
+				.Err(MsgpackError.New(.Unsupported, "msgpack: unassigned CBOR Simple value cannot convert to std.json.Value"))
 			}
 		}
-		.Bool(b) => .Ok(json.JsonValue.Bool(b))
-		.Int(n) => .Ok(json.JsonValue.Int(n))
+		.Bool(b) => .Ok(json.Value.Bool(b))
+		.Int(n) => .Ok(json.Value.Int(n))
 		.Uint(u) => {
 			if u <= MAX_I64_AS_U64 {
-				.Ok(json.JsonValue.Int(u as I64))
+				.Ok(json.Value.Int(u as I64))
 			} else {
-				.Err(MsgpackError.New(.LimitExceeded, "msgpack: Uint exceeds I64 range of std.json.JsonValue"))
+				.Err(MsgpackError.New(.LimitExceeded, "msgpack: Uint exceeds I64 range of std.json.Value"))
 			}
 		}
 		.Float(f) => {
@@ -472,34 +486,37 @@ pub fun ToJsonValue(v: Value) -> json.JsonValue ! MsgpackError {
 			if IsNanBits64(bits) || IsInfiniteBits64(bits) {
 				return .Err(MsgpackError.New(.Unsupported, "msgpack: non-finite Float cannot convert to JSON"))
 			}
-			.Ok(json.JsonValue.Float(f))
+			.Ok(json.Value.Float(f))
 		}
-		.Str(s) => .Ok(json.JsonValue.Str(s))
+		.Str(s) => .Ok(json.Value.Str(s))
 		.Array(items) => {
-			let out: List[json.JsonValue] = List[json.JsonValue].WithCapacity(items.Len())
+			let out: List[json.Value] = List[json.Value].WithCapacity(items.Len())
 			for item in items {
 				out.Push(try ToJsonValue(item))
 			}
-			.Ok(json.JsonValue.Arr(out))
+			.Ok(json.Value.Arr(out))
 		}
 		.Map(entries) => {
-			let out: Map[String, json.JsonValue] = Map[String, json.JsonValue].WithCapacity(entries.Len())
+			let out: Map[String, json.Value] = Map[String, json.Value].WithCapacity(entries.Len())
 			for pair in entries {
 				let keyStr = match pair.0.UnwrapTags() {
 					.Str(k) => k
 					_ => return .Err(MsgpackError.New(.Unsupported, "msgpack: JSON object keys must be strings"))
 				}
 				if out.Has(keyStr) {
-					return .Err(MsgpackError.New(.InvalidInput, "msgpack: duplicate object key \"" + keyStr + "\" cannot convert to std.json.JsonValue"))
+					return .Err(MsgpackError.New(
+						.InvalidInput,
+						"msgpack: duplicate object key \"" + keyStr + "\" cannot convert to std.json.Value",
+					))
 				}
 				let jv = try ToJsonValue(pair.1)
 				out.Set(keyStr, jv)
 			}
-			.Ok(json.JsonValue.Obj(out))
+			.Ok(json.Value.Obj(out))
 		}
 		.Tag(_, inner) => ToJsonValue(*inner)
-		.Bin(_) => .Err(MsgpackError.New(.Unsupported, "msgpack: binary payload cannot convert directly to std.json.JsonValue"))
-		.Ext(_, _) => .Err(MsgpackError.New(.Unsupported, "msgpack: extension payload cannot convert directly to std.json.JsonValue"))
+		.Bin(_) => .Err(MsgpackError.New(.Unsupported, "msgpack: binary payload cannot convert directly to std.json.Value"))
+		.Ext(_, _) => .Err(MsgpackError.New(.Unsupported, "msgpack: extension payload cannot convert directly to std.json.Value"))
 	}
 }
 
@@ -515,9 +532,9 @@ fun AppendEscapedJsonString(sb: StringBuilder, s: String) {
 				sb.Append(s.Slice(segStart, i))
 			}
 			if b == b'"' {
-				sb.Append("\\\"")
+				sb.Append(#"\""#)
 			} else if b == b'\\' {
-				sb.Append("\\\\")
+				sb.Append(#"\\"#)
 			} else if b == 0x08u8 {
 				sb.Append("\\b")
 			} else if b == 0x0Cu8 {
@@ -531,7 +548,7 @@ fun AppendEscapedJsonString(sb: StringBuilder, s: String) {
 			} else {
 				let v = b as I64
 				sb.Append("\\u00")
-				sb.AppendByte(JSON_HEX_DIGITS[v >> 4 & 15])
+				sb.AppendByte(JSON_HEX_DIGITS[(v >> 4) & 15])
 				sb.AppendByte(JSON_HEX_DIGITS[v & 15])
 			}
 			segStart = i + 1

@@ -1,9 +1,3 @@
-import bytes as byteutil
-
-import core.math
-
-import std.json
-
 fun WriteJsonTextInto(sb: StringBuilder, v: Value, depth: I64) -> Bool ! MsgpackError {
 	if depth > MAX_NESTING_DEPTH {
 		return .Err(MsgpackError.New(.LimitExceeded, "msgpack: maximum nesting depth exceeded"))
@@ -26,7 +20,7 @@ fun WriteJsonTextInto(sb: StringBuilder, v: Value, depth: I64) -> Bool ! Msgpack
 				return .Err(MsgpackError.New(.Unsupported, "msgpack: non-finite Float (NaN/Infinity) is not valid RFC 8259 JSON"))
 			}
 			if f == 0.0 {
-				if bits >> 63u64 != 0u64 {
+				if (bits >> 63u64) != 0u64 {
 					sb.Append("-0.0")
 				} else {
 					sb.Append("0.0")
@@ -83,7 +77,7 @@ fun WriteJsonTextInto(sb: StringBuilder, v: Value, depth: I64) -> Bool ! Msgpack
 
 /// Serializes `v` into compact RFC 8259 JSON text (supporting `Float` and full `U64` range).
 pub fun ToJson(v: Value) -> String ! MsgpackError {
-	var sb = StringBuilder.New()
+	let sb = StringBuilder.New()
 	_ = try WriteJsonTextInto(sb, v, 0)
 	.Ok(sb.Build())
 }
@@ -99,34 +93,38 @@ fun AppendUtf8Codepoint(sb: StringBuilder, cp: U32) -> Bool {
 		return true
 	}
 	if cp <= 0x7FFu32 {
-		sb.AppendByte((0xC0u32 | cp >> 6u32) as U8)
-		sb.AppendByte((0x80u32 | cp & 0x3Fu32) as U8)
+		sb.AppendByte((0xC0u32 | (cp >> 6u32)) as U8)
+		sb.AppendByte((0x80u32 | (cp & 0x3Fu32)) as U8)
 		return true
 	}
-	if cp >= 0xD800u32 && cp <= 0xDFFFu32 { return false }
+	if cp >= 0xD800u32 && cp <= 0xDFFFu32 {
+		return false
+	}
 	if cp <= 0xFFFFu32 {
-		sb.AppendByte((0xE0u32 | cp >> 12u32) as U8)
-		sb.AppendByte((0x80u32 | cp >> 6u32 & 0x3Fu32) as U8)
-		sb.AppendByte((0x80u32 | cp & 0x3Fu32) as U8)
+		sb.AppendByte((0xE0u32 | (cp >> 12u32)) as U8)
+		sb.AppendByte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)) as U8)
+		sb.AppendByte((0x80u32 | (cp & 0x3Fu32)) as U8)
 		return true
 	}
 	if cp <= 0x10FFFFu32 {
-		sb.AppendByte((0xF0u32 | cp >> 18u32) as U8)
-		sb.AppendByte((0x80u32 | cp >> 12u32 & 0x3Fu32) as U8)
-		sb.AppendByte((0x80u32 | cp >> 6u32 & 0x3Fu32) as U8)
-		sb.AppendByte((0x80u32 | cp & 0x3Fu32) as U8)
+		sb.AppendByte((0xF0u32 | (cp >> 18u32)) as U8)
+		sb.AppendByte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)) as U8)
+		sb.AppendByte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)) as U8)
+		sb.AppendByte((0x80u32 | (cp & 0x3Fu32)) as U8)
 		return true
 	}
 	false
 }
 
 fun Pow10F64(exp: I64) -> F64 {
-	if exp == 0 { return 1.0 }
+	if exp == 0 {
+		return 1.0
+	}
 	var e = if exp < 0 { 0 - exp } else { exp }
 	var acc = 1.0
 	var base = 10.0
 	for e > 0 {
-		if e & 1 != 0 {
+		if (e & 1) != 0 {
 			acc *= base
 		}
 		e = e >> 1
@@ -134,9 +132,5 @@ fun Pow10F64(exp: I64) -> F64 {
 			base *= base
 		}
 	}
-	if exp < 0 {
-		1.0 / acc
-	} else {
-		acc
-	}
+	if exp < 0 { 1.0 / acc } else { acc }
 }

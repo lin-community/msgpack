@@ -10,7 +10,7 @@ Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with `std.jso
 - **Structured Error Model (`MsgpackError`, `MsgpackErrorKind`)**: All fallible public functions return `T ! MsgpackError` with `Eq` and `ToString` implementations and `kind` classified into `InvalidInput`, `Parse`, `LimitExceeded`, or `Unsupported`.
 - **Canonical MessagePack Codec (`Encode`, `Decode`, `DecodeAt`)**: shortest wire representation across fixint, `uint8..64`, `int8..64`, IEEE-754 big-endian `float32`/`float64`, `fixstr`/`str8..32`, `bin8..32`, `fixarray`/`array16..32`, `fixmap`/`map16..32`, `fixext1..16`/`ext8..32`, and multi-message streaming via `DecodeAt`, with strict UTF-8, truncation, trailing-byte, and reserved `0xc1` validation.
 - **RFC 8949 CBOR Codec (`EncodeCbor`, `DecodeCbor`, `DecodeCborAt`)**: Major types 0..7 including preferred shortest integer and IEEE-754 `float16` (`0xf9`) / `float32` (`0xfa`) / `float64` (`0xfb`) encoding & decoding, semantic tags (major 6), and indefinite-length byte strings, text strings, arrays, and maps (`0x5f`/`0x7f`/`0x9f`/`0xbf` ... `0xff`).
-- **`std.json` & RFC 8259 JSON Bridge**: `ToJsonValue`, `FromJsonValue`, `JsonToMsgpack`, `MsgpackToJson`, `JsonToCbor`, and `CborToJson`. On Lin `0.21.0`, `FromJsonValue` reads the value-type `std.json.JsonValue`/`Map[String, JsonValue]` model without pointer boxing, and `ToJsonValue` produces the same value-type model. Strict JSON parsing rejects duplicate keys, malformed syntax, unpaired surrogates, and depth beyond 256.
+- **`std.json` & RFC 8259 JSON Bridge**: `ToJsonValue`, `FromJsonValue`, `JsonToMsgpack`, `MsgpackToJson`, `JsonToCbor`, and `CborToJson`. `FromJsonValue` reads the value-type `std.json.Value`/`Map[String, Value]` model without pointer boxing, and `ToJsonValue` produces the same value-type model. Strict JSON parsing rejects duplicate keys, malformed syntax, unpaired surrogates, and depth beyond 256.
 
 ## Dependencies
 
@@ -34,7 +34,7 @@ Zero third-party dependencies; pure Lin, with only the pure-Lin `lin-community/b
 lin fetch
 ```
 
-Requires Lin `>=0.21.0`; `lin fetch` also resolves the pure-Lin `lin-community/bytes >=0.3.1` dependency.
+Requires Lin `>=0.22.0-rc.1`; `lin fetch` also resolves the pure-Lin `lin-community/bytes >=0.3.1` dependency.
 
 ## Usage
 

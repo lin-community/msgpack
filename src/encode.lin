@@ -1,11 +1,9 @@
 import bytes as byteutil
 
-import core.math
-
-import std.json
-
 fun EstimateCborSize(v: Value, depth: I64) -> I64 {
-	if depth > MAX_NESTING_DEPTH { return 0 }
+	if depth > MAX_NESTING_DEPTH {
+		return 0
+	}
 	match v {
 		.Nil => 1
 		.Bool(_) => 1
@@ -13,46 +11,64 @@ fun EstimateCborSize(v: Value, depth: I64) -> I64 {
 			if n >= 0 {
 				CborHeaderSize(n as U64)
 			} else {
-				CborHeaderSize(n as U64 ^ 0xFFFFFFFFFFFFFFFFu64)
+				CborHeaderSize((n as U64) ^ 0xFFFFFFFFFFFFFFFFu64)
 			}
 		}
 		.Uint(u) => CborHeaderSize(u)
 		.Float(_) => 9
 		.Str(s) => {
 			let n = s.Len()
-			if n > MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			if n > MAX_ENCODE_PREALLOC {
+				return MAX_ENCODE_PREALLOC
+			}
 			CborHeaderSize(n as U64) + n
 		}
 		.Bin(data) => {
 			let n = data.Len()
-			if n > MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			if n > MAX_ENCODE_PREALLOC {
+				return MAX_ENCODE_PREALLOC
+			}
 			CborHeaderSize(n as U64) + n
 		}
 		.Array(items) => {
 			var total = CborHeaderSize(items.Len() as U64)
-			if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			if total >= MAX_ENCODE_PREALLOC {
+				return MAX_ENCODE_PREALLOC
+			}
 			for item in items {
 				total += EstimateCborSize(item, depth + 1)
-				if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+				if total >= MAX_ENCODE_PREALLOC {
+					return MAX_ENCODE_PREALLOC
+				}
 			}
 			total
 		}
 		.Map(entries) => {
 			var total = CborHeaderSize(entries.Len() as U64)
-			if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			if total >= MAX_ENCODE_PREALLOC {
+				return MAX_ENCODE_PREALLOC
+			}
 			for pair in entries {
 				total += EstimateCborSize(pair.0, depth + 1)
-				if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+				if total >= MAX_ENCODE_PREALLOC {
+					return MAX_ENCODE_PREALLOC
+				}
 				total += EstimateCborSize(pair.1, depth + 1)
-				if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+				if total >= MAX_ENCODE_PREALLOC {
+					return MAX_ENCODE_PREALLOC
+				}
 			}
 			total
 		}
 		.Tag(tag, inner) => {
 			var total = CborHeaderSize(tag)
-			if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			if total >= MAX_ENCODE_PREALLOC {
+				return MAX_ENCODE_PREALLOC
+			}
 			total += EstimateCborSize(*inner, depth + 1)
-			if total >= MAX_ENCODE_PREALLOC { return MAX_ENCODE_PREALLOC }
+			if total >= MAX_ENCODE_PREALLOC {
+				return MAX_ENCODE_PREALLOC
+			}
 			total
 		}
 		.Simple(sv) => {
@@ -241,7 +257,10 @@ fun EncodeMsgpackInto(out: List[U8], v: Value, depth: I64) -> Bool ! MsgpackErro
 			out.AppendAll(payload)
 		}
 		.Tag(_, _) => {
-			return .Err(MsgpackError.New(.Unsupported, "msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first"))
+			return .Err(MsgpackError.New(
+				.Unsupported,
+				"msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first",
+			))
 		}
 		.Simple(_) => {
 			return .Err(MsgpackError.New(.Unsupported, "msgpack: CBOR Simple value cannot be encoded as MessagePack"))
@@ -263,14 +282,14 @@ pub fun EncodeInto(out: List[U8], v: Value) -> Unit ! MsgpackError {
 /// Serializes `v` into compact canonical MessagePack wire bytes.
 pub fun Encode(v: Value) -> List[U8] ! MsgpackError {
 	let estimated = EstimateMsgpackSize(v, 0)
-	var out: List[U8] = List[U8].WithCapacity(estimated)
+	let out: List[U8] = List[U8].WithCapacity(estimated)
 	_ = try EncodeMsgpackInto(out, v, 0)
 	.Ok(out)
 }
 
 /// Encodes a 32-bit IEEE-754 float explicitly using the 5-byte MessagePack `float 32` (`0xca`) format.
 pub fun EncodeFloat32(f: F32) -> List[U8] {
-	var out: List[U8] = List[U8].WithCapacity(5)
+	let out: List[U8] = List[U8].WithCapacity(5)
 	out.Push(MP_FLOAT32)
 	WriteBeU32(out, F32ToBits(f))
 	out
@@ -280,7 +299,9 @@ fun DecodeMsgpackStr(data: List[U8], pos: I64, byteLen: I64) -> struct(Value, I6
 	if byteLen < 0 || byteLen > data.Len() - pos {
 		return .Err(MsgpackError.New(.Parse, "msgpack: truncated string payload"))
 	}
-	if byteLen == 0 { return .Ok(.(Value.Str(""), pos)) }
+	if byteLen == 0 {
+		return .Ok(.(Value.Str(""), pos))
+	}
 	let endPos = pos + byteLen
 	if !byteutil.IsValidUtf8Range(data, pos, endPos) {
 		return .Err(MsgpackError.New(.Parse, "msgpack: invalid UTF-8 in string"))
@@ -371,7 +392,9 @@ fun DecodeMsgpackAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Valu
 	let next = offset + 1
 
 	// positive fixint: 0x00..0x7f
-	if b <= 0x7Fu8 { return .Ok(.(Value.Int(b as I64), next)) }
+	if b <= 0x7Fu8 {
+		return .Ok(.(Value.Int(b as I64), next))
+	}
 	// fixmap: 0x80..0x8f
 	if b >= 0x80u8 && b <= 0x8Fu8 {
 		return DecodeMsgpackMap(data, next, (b & 0x0Fu8) as I64, depth)
@@ -385,14 +408,22 @@ fun DecodeMsgpackAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Valu
 		return DecodeMsgpackStr(data, next, (b & 0x1Fu8) as I64)
 	}
 	// negative fixint: 0xe0..0xff
-	if b >= 0xE0u8 { return .Ok(.(Value.Int(b as I64 - 256), next)) }
+	if b >= 0xE0u8 {
+		return .Ok(.(Value.Int(b as I64 - 256), next))
+	}
 
-	if b == 0xC0u8 { return .Ok(.(Value.Nil, next)) }
+	if b == 0xC0u8 {
+		return .Ok(.(Value.Nil, next))
+	}
 	if b == 0xC1u8 {
 		return .Err(MsgpackError.New(.Parse, "msgpack: encountered reserved format byte 0xc1"))
 	}
-	if b == 0xC2u8 { return .Ok(.(Value.Bool(false), next)) }
-	if b == 0xC3u8 { return .Ok(.(Value.Bool(true), next)) }
+	if b == 0xC2u8 {
+		return .Ok(.(Value.Bool(false), next))
+	}
+	if b == 0xC3u8 {
+		return .Ok(.(Value.Bool(true), next))
+	}
 
 	// bin 8 / 16 / 32
 	if b == 0xC4u8 {
@@ -474,7 +505,9 @@ fun DecodeMsgpackAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Valu
 			return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint64"))
 		}
 		let u = ReadBeU64(data, next)
-		if u <= MAX_I64_AS_U64 { return .Ok(.(Value.Int(u as I64), next + 8)) }
+		if u <= MAX_I64_AS_U64 {
+			return .Ok(.(Value.Int(u as I64), next + 8))
+		}
 		return .Ok(.(Value.Uint(u), next + 8))
 	}
 
@@ -500,7 +533,11 @@ fun DecodeMsgpackAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Valu
 			return .Err(MsgpackError.New(.Parse, "msgpack: truncated int32"))
 		}
 		let raw = ReadBeU32(data, next) as I64
-		let signed = if raw >= 2147483648 { raw - 4294967296 } else { raw }
+		let signed = if raw >= 2147483648 {
+			raw - 4294967296
+		} else {
+			raw
+		}
 		return .Ok(.(Value.Int(signed), next + 4))
 	}
 	if b == 0xD3u8 {
@@ -512,11 +549,21 @@ fun DecodeMsgpackAtDepth(data: List[U8], offset: I64, depth: I64) -> struct(Valu
 	}
 
 	// fixext 1 / 2 / 4 / 8 / 16
-	if b == 0xD4u8 { return DecodeMsgpackExt(data, next, 1) }
-	if b == 0xD5u8 { return DecodeMsgpackExt(data, next, 2) }
-	if b == 0xD6u8 { return DecodeMsgpackExt(data, next, 4) }
-	if b == 0xD7u8 { return DecodeMsgpackExt(data, next, 8) }
-	if b == 0xD8u8 { return DecodeMsgpackExt(data, next, 16) }
+	if b == 0xD4u8 {
+		return DecodeMsgpackExt(data, next, 1)
+	}
+	if b == 0xD5u8 {
+		return DecodeMsgpackExt(data, next, 2)
+	}
+	if b == 0xD6u8 {
+		return DecodeMsgpackExt(data, next, 4)
+	}
+	if b == 0xD7u8 {
+		return DecodeMsgpackExt(data, next, 8)
+	}
+	if b == 0xD8u8 {
+		return DecodeMsgpackExt(data, next, 16)
+	}
 
 	// str 8 / 16 / 32
 	if b == 0xD9u8 {

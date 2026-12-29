@@ -1,4 +1,4 @@
-# Lin Programming Language — LLM Reference (lin 0.21.0)
+# Lin Programming Language — LLM Reference (lin 0.22.0-rc.1)
 
 > Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
 
@@ -13,14 +13,14 @@
 - **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
 - **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
 
-## Module `src`
+## Module `msgpack`
 Structured error types returned by fallible `msgpack`, CBOR, and JSON codec operations.
 - `pub fun ToJson(v: Value) -> Result[String,MsgpackError]` — Serializes `v` into compact RFC 8259 JSON text (supporting `Float` and full `U64` range).
 - `pub fun EncodeCbor(v: Value) -> Result[List[U8],MsgpackError]` — Serializes `v` into RFC 8949 CBOR using preferred shortest integer and IEEE-754 float widths.
 - `pub fun DecodeCborAt(data: List[U8], offset: I64) -> Result[AnonPos(Value,I64),MsgpackError]` — Decodes a single RFC 8949 CBOR data item starting at `offset`, returning `.(value, nextOffset)`.
 - `pub fun DecodeCbor(data: List[U8]) -> Result[Value,MsgpackError]` — Decodes a single RFC 8949 CBOR data item consuming all of `data`, rejecting truncated payloads and trailing bytes.
-- `pub fun FromJsonValue(j: json.JsonValue) -> Value` — Converts a `std.json.JsonValue` tree into a `msgpack.Value`.
-- `pub fun ToJsonValue(v: Value) -> Result[json.JsonValue,MsgpackError]` — Converts a `msgpack.Value` into a `std.json.JsonValue`, returning an error on types incompatible with `std.json.JsonValue`
+- `pub fun FromJsonValue(j: json.Value) -> Value` — Converts a `std.json.Value` tree into a `msgpack.Value`.
+- `pub fun ToJsonValue(v: Value) -> Result[json.Value,MsgpackError]` — Converts a `msgpack.Value` into a `std.json.Value`, returning an error on types incompatible with `std.json.Value`
 - `pub fun EncodeInto(out: List[U8], v: Value) -> Result[Unit,MsgpackError]` — Appends compact canonical MessagePack wire bytes for `v` into `out`.
 - `pub fun Encode(v: Value) -> Result[List[U8],MsgpackError]` — Serializes `v` into compact canonical MessagePack wire bytes.
 - `pub fun EncodeFloat32(f: F32) -> List[U8]` — Encodes a 32-bit IEEE-754 float explicitly using the 5-byte MessagePack `float 32` (`0xca`) format.

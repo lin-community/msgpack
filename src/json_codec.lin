@@ -1,8 +1,5 @@
 import bytes as byteutil
-
 import core.math
-
-import std.json
 
 def StrictJsonReader {
 	fun SkipWs(var self) {
@@ -27,7 +24,7 @@ def StrictJsonReader {
 				.Some(v) => v
 				.None => return .Err(MsgpackError.New(.Parse, "json: invalid hex digit in \\uXXXX escape"))
 			}
-			acc = acc << 4u32 | d as U32
+			acc = (acc << 4u32) | (d as U32)
 			i += 1
 		}
 		self.pos += 4
@@ -43,7 +40,7 @@ def StrictJsonReader {
 		let contentStart = self.pos
 		var segStart = self.pos
 		var hasEscape = false
-		var sb = StringBuilder.New()
+		let sb = StringBuilder.New()
 		for self.pos < n {
 			let b = self.src.ByteAt(self.pos)
 			if b == b'"' {
@@ -95,7 +92,8 @@ def StrictJsonReader {
 				} else if esc == b'u' {
 					let u1 = try self.ReadHex4()
 					if u1 >= 0xD800u32 && u1 <= 0xDBFFu32 {
-						if self.pos + 2 > n || self.src.ByteAt(self.pos) != b'\\' || self.src.ByteAt(self.pos + 1) != b'u' {
+						if self.pos + 2 > n || self.src.ByteAt(self.pos) != b'\\' ||
+								self.src.ByteAt(self.pos + 1) != b'u' {
 							return .Err(MsgpackError.New(.Parse, "json: unpaired high UTF-16 surrogate"))
 						}
 						self.pos += 2
@@ -103,7 +101,7 @@ def StrictJsonReader {
 						if u2 < 0xDC00u32 || u2 > 0xDFFFu32 {
 							return .Err(MsgpackError.New(.Parse, "json: invalid low UTF-16 surrogate"))
 						}
-						let cp = 0x10000u32 + (u1 - 0xD800u32 << 10u32 | u2 - 0xDC00u32)
+						let cp = 0x10000u32 + (((u1 - 0xD800u32) << 10u32) | u2 - 0xDC00u32)
 						_ = AppendUtf8Codepoint(sb, cp)
 					} else if u1 >= 0xDC00u32 && u1 <= 0xDFFFu32 {
 						return .Err(MsgpackError.New(.Parse, "json: unexpected lone low UTF-16 surrogate"))
@@ -214,12 +212,20 @@ def StrictJsonReader {
 			}
 			if !overflow {
 				if !neg {
-					if mag <= MAX_I64_AS_U64 { return .Ok(Value.Int(mag as I64)) }
+					if mag <= MAX_I64_AS_U64 {
+						return .Ok(Value.Int(mag as I64))
+					}
 					return .Ok(Value.Uint(mag))
 				}
-				if mag == 0u64 { return .Ok(Value.Int(0)) }
-				if mag <= MAX_I64_AS_U64 { return .Ok(Value.Int(0 - mag as I64)) }
-				if mag == MIN_I64_AS_U64 { return .Ok(Value.Int(MIN_I64_AS_U64 as I64)) }
+				if mag == 0u64 {
+					return .Ok(Value.Int(0))
+				}
+				if mag <= MAX_I64_AS_U64 {
+					return .Ok(Value.Int(0 - mag as I64))
+				}
+				if mag == MIN_I64_AS_U64 {
+					return .Ok(Value.Int(MIN_I64_AS_U64 as I64))
+				}
 			}
 		}
 
@@ -281,7 +287,9 @@ def StrictJsonReader {
 		}
 
 		if sig == 0u64 {
-			if neg { return .Ok(Value.Float(F64FromBits(0x8000000000000000u64))) }
+			if neg {
+				return .Ok(Value.Float(F64FromBits(0x8000000000000000u64)))
+			}
 			return .Ok(Value.Float(0.0))
 		}
 
@@ -412,7 +420,9 @@ def StrictJsonReader {
 			}
 			return .Ok(Value.Map(entries))
 		}
-		if b == b'-' || b >= b'0' && b <= b'9' { return self.ParseNumber() }
+		if b == b'-' || (b >= b'0' && b <= b'9') {
+			return self.ParseNumber()
+		}
 		.Err(MsgpackError.New(.Parse, "json: unexpected character"))
 	}
 }

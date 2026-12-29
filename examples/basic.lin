@@ -1,7 +1,7 @@
 import msgpack
 
 pub fun Main() -> I64 {
-	match msgpack.FromJson("{\"ok\":true,\"n\":42}") {
+	match msgpack.FromJson(#"{"ok":true,"n":42}"#) {
 		.Ok(v) => match msgpack.Encode(v) {
 			.Ok(wire) => Println("msgpack bytes=" + wire.Len().ToString())
 			.Err(e) => {

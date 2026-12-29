@@ -1,8 +1,6 @@
 //! Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with `std.json` interoperability.
 
 import bytes as byteutil
-import core.math
-import std.json
 
 const MAX_NESTING_DEPTH: I64 = 256
 const MAX_I64_AS_U64: U64 = 0x7FFFFFFFFFFFFFFFu64
@@ -124,102 +122,120 @@ pub fun F32FromBits(bits: U32) -> F32 {
 @NoGC
 pub fun DecodeFloat16Bits(half: U16) -> F64 {
 	let h = half as U64
-	let sign64 = (h >> 15u64 & 1u64) << 63u64
-	let exp = h >> 10u64 & 0x1Fu64
+	let sign64 = ((h >> 15u64) & 1u64) << 63u64
+	let exp = (h >> 10u64) & 0x1Fu64
 	let mant = h & 0x03FFu64
 
 	if exp == 0u64 {
-		if mant == 0u64 { return F64FromBits(sign64) }
+		if mant == 0u64 {
+			return F64FromBits(sign64)
+		}
 		var m = mant
 		var e64: U64 = 1009u64 // 1023 - 14
-		for m & 0x0400u64 == 0u64 {
+		for (m & 0x0400u64) == 0u64 {
 			m = m << 1u64
 			e64 -= 1u64
 		}
 		let m64 = (m & 0x03FFu64) << 42u64
-		return F64FromBits(sign64 | e64 << 52u64 | m64)
+		return F64FromBits(sign64 | (e64 << 52u64) | m64)
 	}
 
 	if exp == 0x1Fu64 {
-		if mant == 0u64 { return F64FromBits(sign64 | 0x7FFu64 << 52u64) }
-		return F64FromBits(sign64 | 0x7FFu64 << 52u64 | 0x8000000000000u64 | mant << 42u64)
+		if mant == 0u64 {
+			return F64FromBits(sign64 | (0x7FFu64 << 52u64))
+		}
+		return F64FromBits(sign64 | (0x7FFu64 << 52u64) | 0x8000000000000u64 | (mant << 42u64))
 	}
 
 	let e64 = exp + 1008u64 // 1023 - 15
 	let m64 = mant << 42u64
-	F64FromBits(sign64 | e64 << 52u64 | m64)
+	F64FromBits(sign64 | (e64 << 52u64) | m64)
 }
 
 /// Converts a 32-bit IEEE-754 binary32 (single-precision) bit pattern into an exact `F64`.
 @NoGC
 pub fun DecodeFloat32Bits(bits32: U32) -> F64 {
 	let b = bits32 as U64
-	let sign64 = (b >> 31u64 & 1u64) << 63u64
-	let exp = b >> 23u64 & 0xFFu64
+	let sign64 = ((b >> 31u64) & 1u64) << 63u64
+	let exp = (b >> 23u64) & 0xFFu64
 	let mant = b & 0x7FFFFFu64
 
 	if exp == 0u64 {
-		if mant == 0u64 { return F64FromBits(sign64) }
+		if mant == 0u64 {
+			return F64FromBits(sign64)
+		}
 		var m = mant
 		var e64: U64 = 897u64 // 1023 - 126
-		for m & 0x800000u64 == 0u64 {
+		for (m & 0x800000u64) == 0u64 {
 			m = m << 1u64
 			e64 -= 1u64
 		}
 		let m64 = (m & 0x7FFFFFu64) << 29u64
-		return F64FromBits(sign64 | e64 << 52u64 | m64)
+		return F64FromBits(sign64 | (e64 << 52u64) | m64)
 	}
 
 	if exp == 0xFFu64 {
-		if mant == 0u64 { return F64FromBits(sign64 | 0x7FFu64 << 52u64) }
-		return F64FromBits(sign64 | 0x7FFu64 << 52u64 | 0x8000000000000u64 | mant << 29u64)
+		if mant == 0u64 {
+			return F64FromBits(sign64 | (0x7FFu64 << 52u64))
+		}
+		return F64FromBits(sign64 | (0x7FFu64 << 52u64) | 0x8000000000000u64 | (mant << 29u64))
 	}
 
 	let e64 = exp + 896u64 // 1023 - 127
 	let m64 = mant << 29u64
-	F64FromBits(sign64 | e64 << 52u64 | m64)
+	F64FromBits(sign64 | (e64 << 52u64) | m64)
 }
 
 @NoGC
 fun IsNanBits64(bits64: U64) -> Bool {
-	let exp = bits64 >> 52u64 & 0x7FFu64
+	let exp = (bits64 >> 52u64) & 0x7FFu64
 	let mant = bits64 & 0xFFFFFFFFFFFFFu64
 	exp == 0x7FFu64 && mant != 0u64
 }
 
 @NoGC
 fun IsInfiniteBits64(bits64: U64) -> Bool {
-	let exp = bits64 >> 52u64 & 0x7FFu64
+	let exp = (bits64 >> 52u64) & 0x7FFu64
 	let mant = bits64 & 0xFFFFFFFFFFFFFu64
 	exp == 0x7FFu64 && mant == 0u64
 }
 
 @NoGC
 fun TryF64BitsToF16Exact(bits64: U64) -> ?U16 {
-	if IsNanBits64(bits64) { return .Some(0x7E00u16) }
-	let sign16 = (bits64 >> 63u64 & 1u64) << 15u64
-	let exp64 = bits64 >> 52u64 & 0x7FFu64
+	if IsNanBits64(bits64) {
+		return .Some(0x7E00u16)
+	}
+	let sign16 = ((bits64 >> 63u64) & 1u64) << 15u64
+	let exp64 = (bits64 >> 52u64) & 0x7FFu64
 	let mant64 = bits64 & 0xFFFFFFFFFFFFFu64
 
-	if exp64 == 0u64 && mant64 == 0u64 { return .Some(sign16 as U16) }
+	if exp64 == 0u64 && mant64 == 0u64 {
+		return .Some(sign16 as U16)
+	}
 	if exp64 == 0x7FFu64 && mant64 == 0u64 {
 		return .Some((sign16 | 0x7C00u64) as U16)
 	}
-	if exp64 == 0u64 { return .None }
+	if exp64 == 0u64 {
+		return .None
+	}
 
 	let unbiased = exp64 as I64 - 1023
 	var candidate: U16 = 0u16
 	if unbiased >= -14 && unbiased <= 15 {
 		let lowMask = (1u64 << 42u64) - 1u64
-		if mant64 & lowMask != 0u64 { return .None }
+		if (mant64 & lowMask) != 0u64 {
+			return .None
+		}
 		let exp16 = (unbiased + 15) as U64
 		let mant16 = mant64 >> 42u64
-		candidate = (sign16 | exp16 << 10u64 | mant16) as U16
+		candidate = (sign16 | (exp16 << 10u64) | mant16) as U16
 	} else if unbiased >= -24 && unbiased <= -15 {
 		let shift = (42 + (-14 - unbiased)) as U64
-		let sig = 1u64 << 52u64 | mant64
+		let sig = (1u64 << 52u64) | mant64
 		let lowMask = (1u64 << shift) - 1u64
-		if sig & lowMask != 0u64 { return .None }
+		if (sig & lowMask) != 0u64 {
+			return .None
+		}
 		let mant16 = sig >> shift
 		candidate = (sign16 | mant16) as U16
 	} else {
@@ -235,30 +251,40 @@ fun TryF64BitsToF16Exact(bits64: U64) -> ?U16 {
 
 @NoGC
 fun TryF64BitsToF32Exact(bits64: U64) -> ?U32 {
-	if IsNanBits64(bits64) { return .Some(0x7FC00000u32) }
-	let sign32 = (bits64 >> 63u64 & 1u64) << 31u64
-	let exp64 = bits64 >> 52u64 & 0x7FFu64
+	if IsNanBits64(bits64) {
+		return .Some(0x7FC00000u32)
+	}
+	let sign32 = ((bits64 >> 63u64) & 1u64) << 31u64
+	let exp64 = (bits64 >> 52u64) & 0x7FFu64
 	let mant64 = bits64 & 0xFFFFFFFFFFFFFu64
 
-	if exp64 == 0u64 && mant64 == 0u64 { return .Some(sign32 as U32) }
+	if exp64 == 0u64 && mant64 == 0u64 {
+		return .Some(sign32 as U32)
+	}
 	if exp64 == 0x7FFu64 && mant64 == 0u64 {
 		return .Some((sign32 | 0x7F800000u64) as U32)
 	}
-	if exp64 == 0u64 { return .None }
+	if exp64 == 0u64 {
+		return .None
+	}
 
 	let unbiased = exp64 as I64 - 1023
 	var candidate: U32 = 0u32
 	if unbiased >= -126 && unbiased <= 127 {
 		let lowMask = (1u64 << 29u64) - 1u64
-		if mant64 & lowMask != 0u64 { return .None }
+		if (mant64 & lowMask) != 0u64 {
+			return .None
+		}
 		let exp32 = (unbiased + 127) as U64
 		let mant32 = mant64 >> 29u64
-		candidate = (sign32 | exp32 << 23u64 | mant32) as U32
+		candidate = (sign32 | (exp32 << 23u64) | mant32) as U32
 	} else if unbiased >= -149 && unbiased <= -127 {
 		let shift = (29 + (-126 - unbiased)) as U64
-		let sig = 1u64 << 52u64 | mant64
+		let sig = (1u64 << 52u64) | mant64
 		let lowMask = (1u64 << shift) - 1u64
-		if sig & lowMask != 0u64 { return .None }
+		if (sig & lowMask) != 0u64 {
+			return .None
+		}
 		let mant32 = sig >> shift
 		candidate = (sign32 | mant32) as U32
 	} else {
@@ -300,9 +326,15 @@ pub fun HexEncodeBytes(bytes: List[U8]) -> String {
 
 @NoGC
 fun HexNibbleValue(b: U8) -> I64 {
-	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
-	if b >= b'a' && b <= b'f' { return (b - b'a') as I64 + 10 }
-	if b >= b'A' && b <= b'F' { return (b - b'A') as I64 + 10 }
+	if b >= b'0' && b <= b'9' {
+		return (b - b'0') as I64
+	}
+	if b >= b'a' && b <= b'f' {
+		return (b - b'a') as I64 + 10
+	}
+	if b >= b'A' && b <= b'F' {
+		return (b - b'A') as I64 + 10
+	}
 	-1
 }
 
@@ -341,7 +373,7 @@ pub fun HexDecodeBytes(hexStr: String) -> List[U8] ! MsgpackError {
 			if high < 0 {
 				high = nibble
 			} else {
-				out.Push((high << 4 | nibble) as U8)
+				out.Push(((high << 4) | nibble) as U8)
 				high = -1
 			}
 		}
@@ -351,25 +383,25 @@ pub fun HexDecodeBytes(hexStr: String) -> List[U8] ! MsgpackError {
 }
 
 fun WriteBeU16(out: List[U8], v: U16) {
-	out.Push((v >> 8u16 & 0xFFu16) as U8)
+	out.Push(((v >> 8u16) & 0xFFu16) as U8)
 	out.Push((v & 0xFFu16) as U8)
 }
 
 fun WriteBeU32(out: List[U8], v: U32) {
-	out.Push((v >> 24u32 & 0xFFu32) as U8)
-	out.Push((v >> 16u32 & 0xFFu32) as U8)
-	out.Push((v >> 8u32 & 0xFFu32) as U8)
+	out.Push(((v >> 24u32) & 0xFFu32) as U8)
+	out.Push(((v >> 16u32) & 0xFFu32) as U8)
+	out.Push(((v >> 8u32) & 0xFFu32) as U8)
 	out.Push((v & 0xFFu32) as U8)
 }
 
 fun WriteBeU64(out: List[U8], v: U64) {
-	out.Push((v >> 56u64 & 0xFFu64) as U8)
-	out.Push((v >> 48u64 & 0xFFu64) as U8)
-	out.Push((v >> 40u64 & 0xFFu64) as U8)
-	out.Push((v >> 32u64 & 0xFFu64) as U8)
-	out.Push((v >> 24u64 & 0xFFu64) as U8)
-	out.Push((v >> 16u64 & 0xFFu64) as U8)
-	out.Push((v >> 8u64 & 0xFFu64) as U8)
+	out.Push(((v >> 56u64) & 0xFFu64) as U8)
+	out.Push(((v >> 48u64) & 0xFFu64) as U8)
+	out.Push(((v >> 40u64) & 0xFFu64) as U8)
+	out.Push(((v >> 32u64) & 0xFFu64) as U8)
+	out.Push(((v >> 24u64) & 0xFFu64) as U8)
+	out.Push(((v >> 16u64) & 0xFFu64) as U8)
+	out.Push(((v >> 8u64) & 0xFFu64) as U8)
 	out.Push((v & 0xFFu64) as U8)
 }
 
@@ -380,7 +412,7 @@ fun WriteBeU64(out: List[U8], v: U64) {
 fun ReadBeU16(data: List[U8], pos: I64) -> U16 {
 	let b0 = data[pos] as U16
 	let b1 = data[pos + 1] as U16
-	b0 << 8u16 | b1
+	(b0 << 8u16) | b1
 }
 
 fun ReadBeU32(data: List[U8], pos: I64) -> U32 {
@@ -388,13 +420,13 @@ fun ReadBeU32(data: List[U8], pos: I64) -> U32 {
 	let b1 = data[pos + 1] as U32
 	let b2 = data[pos + 2] as U32
 	let b3 = data[pos + 3] as U32
-	b0 << 24u32 | b1 << 16u32 | b2 << 8u32 | b3
+	(b0 << 24u32) | (b1 << 16u32) | (b2 << 8u32) | b3
 }
 
 fun ReadBeU64(data: List[U8], pos: I64) -> U64 {
 	let hi = ReadBeU32(data, pos) as U64
 	let lo = ReadBeU32(data, pos + 4) as U64
-	hi << 32u64 | lo
+	(hi << 32u64) | lo
 }
 
 /// Validates that `data[start..endExclusive]` is strictly well-formed RFC 3629 UTF-8.
@@ -423,10 +455,10 @@ pub fun Timestamp(sec: I64, nsec: U32) -> Value {
 		s += (ns / 1000000000u32) as I64
 		ns = ns % 1000000000u32
 	}
-	var payload: List[U8] = List[U8].WithCapacity(12)
-	if s >= 0 && s >> 34 == 0 {
-		let data64 = ns as U64 << 34u64 | s as U64
-		if data64 & 0xFFFFFFFF00000000u64 == 0u64 {
+	let payload: List[U8] = List[U8].WithCapacity(12)
+	if s >= 0 && (s >> 34) == 0 {
+		let data64 = ((ns as U64) << 34u64) | (s as U64)
+		if (data64 & 0xFFFFFFFF00000000u64) == 0u64 {
 			WriteBeU32(payload, data64 as U32)
 		} else {
 			WriteBeU64(payload, data64)
@@ -450,7 +482,9 @@ pub fun TimestampChecked(sec: I64, nsec: U32) -> Value ! MsgpackError {
 pub fun DecodeTimestamp(v: Value) -> ?struct(I64, U32) {
 	match v {
 		.Ext(extType, payload) => {
-			if extType != TIMESTAMP_EXT_TYPE { return .None }
+			if extType != TIMESTAMP_EXT_TYPE {
+				return .None
+			}
 			let n = payload.Len()
 			if n == 4 {
 				let sec = ReadBeU32(payload, 0) as I64
@@ -459,13 +493,17 @@ pub fun DecodeTimestamp(v: Value) -> ?struct(I64, U32) {
 			if n == 8 {
 				let data64 = ReadBeU64(payload, 0)
 				let nsec = (data64 >> 34u64) as U32
-				if nsec > 999999999u32 { return .None }
+				if nsec > 999999999u32 {
+					return .None
+				}
 				let sec = (data64 & 0x00000003FFFFFFFFu64) as I64
 				return .Some(.(sec, nsec))
 			}
 			if n == 12 {
 				let nsec = ReadBeU32(payload, 0)
-				if nsec > 999999999u32 { return .None }
+				if nsec > 999999999u32 {
+					return .None
+				}
 				let sec = ReadBeU64(payload, 4) as I64
 				return .Some(.(sec, nsec))
 			}

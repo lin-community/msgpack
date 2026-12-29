@@ -228,7 +228,7 @@ fun TestMessagePackFloat32AndFloat64(t: ^testing.Test) {
 	// float32 smallest subnormal 2^-149 => F64 exponent (1023 - 149) = 874 = 0x36a
 	let f32Sub = MustDecodeHex(t, "ca00000001")
 	if let .Some(f) = f32Sub.AsFloat() {
-		t.Assert(F64ToBits(f) == 874u64 << 52u64, "float32 min subnormal 2^-149")
+		t.Assert(F64ToBits(f) == (874u64 << 52u64), "float32 min subnormal 2^-149")
 	} else {
 		t.Fail("expected subnormal float")
 	}
@@ -278,7 +278,10 @@ fun TestMessagePackStringAndBinaryBoundaries(t: ^testing.Test) {
 	// str32: 65536
 	let s65536 = MakeRepeatedByteString(b'e', 65536)
 	let b65536 = MustEncode(t, Value.Str(s65536))
-	t.Assert(b65536[0] == 0xDBu8 && b65536[1] == 0x00u8 && b65536[2] == 0x01u8 && b65536[3] == 0x00u8 && b65536[4] == 0x00u8, "len 65536 uses str32 0xdb")
+	t.Assert(
+		b65536[0] == 0xDBu8 && b65536[1] == 0x00u8 && b65536[2] == 0x01u8 && b65536[3] == 0x00u8 && b65536[4] == 0x00u8,
+		"len 65536 uses str32 0xdb",
+	)
 	t.Assert(MustDecode(t, b65536).Equals(Value.Str(s65536)), "str32 65536 round-trip")
 
 	// bin8 (0, 255), bin16 (256), bin32 (65536)
@@ -329,14 +332,19 @@ fun TestMessagePackArrayMapAndLookups(t: ^testing.Test) {
 
 	// fixmap 0, 2, 15, map16 16, map32 decode, plus Get & GetByKey
 	AssertMsgpackWire(t, Value.Map(List[struct(Value, Value)].New()), "80")
-	let mixedMap = Value.Map([.(Value.Str("compact"), Value.Bool(true)), .(Value.Str("schema"), Value.Int(0)), .(Value.Int(7), Value.Str("seven")), .(Value.Bin([0xAAu8, 0xBBu8]), Value.Int(99))])
+	let mixedMap = Value.Map([
+		.(Value.Str("compact"), Value.Bool(true)),
+		.(Value.Str("schema"), Value.Int(0)),
+		.(Value.Int(7), Value.Str("seven")),
+		.(Value.Bin([0xAAu8, 0xBBu8]), Value.Int(99)),
+	])
 	let encMixed = MustEncode(t, mixedMap)
 	let decMixed = MustDecode(t, encMixed)
 	t.Assert(decMixed.Equals(mixedMap), "mixed-key map round-trip")
 	t.Assert(decMixed.Has("compact"), "Has string key")
 	t.Assert(!decMixed.Has("missing"), "missing string key")
 	if let .Some(cv) = decMixed.Get("compact") {
-		t.Assert(cv.AsBool() == .Some(true), "Get(\"compact\") == true")
+		t.Assert(cv.AsBool() == .Some(true), #"Get("compact") == true"#)
 	} else {
 		t.Fail("expected compact key")
 	}
@@ -388,7 +396,10 @@ fun TestMessagePackExtAndTimestamps(t: ^testing.Test) {
 	AssertMsgpackWire(t, Value.Ext(9 as I8, [0xAAu8, 0xBBu8, 0xCCu8]), "c70309aabbcc")
 	let ext256 = Value.Ext(11 as I8, MakePatternBytes(256))
 	let encExt256 = MustEncode(t, ext256)
-	t.Assert(encExt256[0] == 0xC8u8 && encExt256[1] == 0x01u8 && encExt256[2] == 0x00u8 && encExt256[3] == 11u8, "ext16 header")
+	t.Assert(
+		encExt256[0] == 0xC8u8 && encExt256[1] == 0x01u8 && encExt256[2] == 0x00u8 && encExt256[3] == 11u8,
+		"ext16 header",
+	)
 	t.Assert(MustDecode(t, encExt256).Equals(ext256), "ext16 round-trip")
 
 	let decExt32 = MustDecodeHex(t, "c90000000307aabbcc")
@@ -439,7 +450,13 @@ fun TestMessagePackExtAndTimestamps(t: ^testing.Test) {
 
 @Test
 fun TestStreamingDecodeAtMultiMessageBuffer(t: ^testing.Test) {
-	let msgs: List[Value] = [Value.Str("header"), Value.Int(-999), Timestamp(1700000000, 125000000u32), FromStringMap([.("seq", Value.Int(4)), .("ok", Value.Bool(true))]), Value.Nil]
+	let msgs: List[Value] = [
+		Value.Str("header"),
+		Value.Int(-999),
+		Timestamp(1700000000, 125000000u32),
+		FromStringMap([.("seq", Value.Int(4)), .("ok", Value.Bool(true))]),
+		Value.Nil,
+	]
 	let stream: List[U8] = []
 	for m in msgs {
 		let chunk = MustEncode(t, m)
@@ -542,7 +559,11 @@ fun TestCborRfc8949AppendixAVectors(t: ^testing.Test) {
 	AssertCborWire(t, Tagged(1u64, Value.Float(1363896240.5)), "c1fb41d452d9ec200000")
 	AssertCborWire(t, Tagged(23u64, Value.Bin([1u8, 2u8, 3u8, 4u8])), "d74401020304")
 	AssertCborWire(t, Tagged(24u64, Value.Bin([0x64u8, 0x49u8, 0x45u8, 0x54u8, 0x46u8])), "d818456449455446")
-	AssertCborWire(t, Tagged(32u64, Value.Str("http://www.example.com")), "d82076687474703a2f2f7777772e6578616d706c652e636f6d")
+	AssertCborWire(
+		t,
+		Tagged(32u64, Value.Str("http://www.example.com")),
+		"d82076687474703a2f2f7777772e6578616d706c652e636f6d",
+	)
 
 	// Major 2 & 3 definite byte strings and UTF-8 text strings
 	AssertCborWire(t, Value.Bin(List[U8].New()), "40")
@@ -550,33 +571,64 @@ fun TestCborRfc8949AppendixAVectors(t: ^testing.Test) {
 	AssertCborWire(t, Value.Str(""), "60")
 	AssertCborWire(t, Value.Str("a"), "6161")
 	AssertCborWire(t, Value.Str("IETF"), "6449455446")
-	AssertCborWire(t, Value.Str("\"\\"), "62225c")
+	AssertCborWire(t, Value.Str(#""\"#), "62225c")
 	AssertCborWire(t, MustDecodeCborHex(t, "62c3bc"), "62c3bc")
 	AssertCborWire(t, Value.Str("水"), "63e6b0b4")
 	AssertCborWire(t, MustDecodeCborHex(t, "64f0908591"), "64f0908591")
 
 	// Major 4 & 5 definite arrays and maps
 	AssertCborWire(t, Value.Array(List[Value].New()), "80")
-	AssertCborWire(t, Value.Array([Value.Int(1), Value.Array([Value.Int(2), Value.Int(3)]), Value.Array([Value.Int(4), Value.Int(5)])]), "8301820203820405")
+	AssertCborWire(
+		t,
+		Value.Array([
+			Value.Int(1),
+			Value.Array([Value.Int(2), Value.Int(3)]),
+			Value.Array([Value.Int(4), Value.Int(5)]),
+		]),
+		"8301820203820405",
+	)
 	AssertCborWire(t, Value.Map(List[struct(Value, Value)].New()), "a0")
 	AssertCborWire(t, Value.Map([.(Value.Int(1), Value.Int(2)), .(Value.Int(3), Value.Int(4))]), "a201020304")
-	AssertCborWire(t, FromStringMap([.("a", Value.Int(1)), .("b", Value.Array([Value.Int(2), Value.Int(3)]))]), "a26161016162820203")
+	AssertCborWire(
+		t,
+		FromStringMap([.("a", Value.Int(1)), .("b", Value.Array([Value.Int(2), Value.Int(3)]))]),
+		"a26161016162820203",
+	)
 
 	// Indefinite-length decoding (0x5f / 0x7f / 0x9f / 0xbf ... 0xff)
-	t.Assert(MustDecodeCborHex(t, "5f42010243030405ff").Equals(Value.Bin([1u8, 2u8, 3u8, 4u8, 5u8])), "indefinite byte string")
+	t.Assert(
+		MustDecodeCborHex(t, "5f42010243030405ff").Equals(Value.Bin([1u8, 2u8, 3u8, 4u8, 5u8])),
+		"indefinite byte string",
+	)
 	t.Assert(MustDecodeCborHex(t, "5fff").Equals(Value.Bin(List[U8].New())), "empty indefinite byte string")
-	t.Assert(MustDecodeCborHex(t, "7f657374726561646d696e67ff").Equals(Value.Str("streaming")), "indefinite text string")
+	t.Assert(
+		MustDecodeCborHex(t, "7f657374726561646d696e67ff").Equals(Value.Str("streaming")),
+		"indefinite text string",
+	)
 	t.Assert(MustDecodeCborHex(t, "7fff").Equals(Value.Str("")), "empty indefinite text string")
 	t.Assert(MustDecodeCborHex(t, "9fff").Equals(Value.Array(List[Value].New())), "empty indefinite array")
-	t.Assert(MustDecodeCborHex(t, "9f018202039f0405ffff").Equals(Value.Array([Value.Int(1), Value.Array([Value.Int(2), Value.Int(3)]), Value.Array([Value.Int(4), Value.Int(5)])])), "nested indefinite array")
-	t.Assert(MustDecodeCborHex(t, "bf61610161629f0203ffff").Equals(FromStringMap([.("a", Value.Int(1)), .("b", Value.Array([Value.Int(2), Value.Int(3)]))])), "indefinite map with nested indefinite array")
-	t.Assert(MustDecodeCborHex(t, "bf6346756ef563416d7421ff").Equals(FromStringMap([.("Fun", Value.Bool(true)), .("Amt", Value.Int(-2))])), "indefinite map Fun/Amt")
+	t.Assert(
+		MustDecodeCborHex(t, "9f018202039f0405ffff").Equals(Value.Array([
+			Value.Int(1),
+			Value.Array([Value.Int(2), Value.Int(3)]),
+			Value.Array([Value.Int(4), Value.Int(5)]),
+		])),
+		"nested indefinite array",
+	)
+	t.Assert(
+		MustDecodeCborHex(t, "bf61610161629f0203ffff").Equals(FromStringMap([.("a", Value.Int(1)), .("b", Value.Array([Value.Int(2), Value.Int(3)]))])),
+		"indefinite map with nested indefinite array",
+	)
+	t.Assert(
+		MustDecodeCborHex(t, "bf6346756ef563416d7421ff").Equals(FromStringMap([.("Fun", Value.Bool(true)), .("Amt", Value.Int(-2))])),
+		"indefinite map Fun/Amt",
+	)
 }
 
 @Test
 fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
-	// 1. std.json.JsonValue <-> Value <-> MessagePack <-> CBOR <-> std.json.JsonValue
-	let parsedStd = match json.JsonValue.Parse("{\"service\":\"lin-rpc\",\"version\":1,\"active\":true,\"nothing\":null,\"ports\":[8080,-1,0]}") {
+	// 1. std.json.Value <-> Value <-> MessagePack <-> CBOR <-> std.json.Value
+	let parsedStd = match json.Value.Parse(#"{"service":"lin-rpc","version":1,"active":true,"nothing":null,"ports":[8080,-1,0]}"#) {
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail("std.json parse failed: " + e.ToString())
@@ -596,14 +648,17 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 		.Ok(j) => j
 		.Err(e) => {
 			t.Fail("ToJsonValue failed: " + e.ToString())
-			json.JsonValue.Null
+			json.Value.Null
 		}
 	}
 
-	t.Equal(backToStd.StringifyWith(json.StringifyOptions{ sortKeys: true }), "{\"active\":true,\"nothing\":null,\"ports\":[8080,-1,0],\"service\":\"lin-rpc\",\"version\":1}")
+	t.Equal(
+		backToStd.StringifyWith(json.StringifyConfig{ sortKeys: true }),
+		#"{"active":true,"nothing":null,"ports":[8080,-1,0],"service":"lin-rpc","version":1}"#,
+	)
 
 	// 2. Full RFC 8259 JSON text (with floats, U64_MAX, I64_MIN, unicode surrogate escapes) <-> MsgPack <-> CBOR <-> JSON
-	let richJson = "{\"id\":42,\"max_u64\":18446744073709551615,\"min_i64\":-9223372036854775808,\"pi\":3.25,\"neg_half\":-0.5,\"emoji\":\"rocket \\uD83D\\uDE80\",\"ctrl\":\"a\\nb\\tc\\\"\\\\\",\"items\":[true,false,null,1.5]}"
+	let richJson = #"{"id":42,"max_u64":18446744073709551615,"min_i64":-9223372036854775808,"pi":3.25,"neg_half":-0.5,"emoji":"rocket \uD83D\uDE80","ctrl":"a\nb\tc\"\\","items":[true,false,null,1.5]}"#
 	let richMp = match JsonToMsgpack(richJson) {
 		.Ok(b) => b
 		.Err(e) => {
@@ -673,7 +728,7 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 			""
 		}
 	}
-	t.Equal(taggedJson, "{\"uri\":\"https://lin-lang.org\"}")
+	t.Equal(taggedJson, #"{"uri":"https://lin-lang.org"}"#)
 	let unwrappedMp = MustEncode(t, taggedDoc.UnwrapTags())
 	let unwrappedJson = match MsgpackToJson(unwrappedMp) {
 		.Ok(s) => s
@@ -682,7 +737,7 @@ fun TestJsonMessagePackAndCborInteroperability(t: ^testing.Test) {
 			""
 		}
 	}
-	t.Equal(unwrappedJson, "{\"uri\":\"https://lin-lang.org\"}")
+	t.Equal(unwrappedJson, #"{"uri":"https://lin-lang.org"}"#)
 }
 
 fun StringFromBytesForTest(t: ^testing.Test, data: List[U8]) -> String {
@@ -793,7 +848,10 @@ fun TestByteAndHexWrapperBoundaries(t: ^testing.Test) {
 	t.Equal(HexEncodeBytes([]), "")
 	t.Equal(HexEncodeBytes([0x00u8, 0x0Fu8, 0x7Fu8, 0x80u8, 0xFFu8]), "000f7f80ff")
 	match HexDecodeBytes(" 00 0F\t7f\n80\rff ") {
-		.Ok(decoded) => t.Assert(EqualBytes(decoded, [0x00u8, 0x0Fu8, 0x7Fu8, 0x80u8, 0xFFu8]), "HexDecodeBytes whitespace/case")
+		.Ok(decoded) => t.Assert(
+			EqualBytes(decoded, [0x00u8, 0x0Fu8, 0x7Fu8, 0x80u8, 0xFFu8]),
+			"HexDecodeBytes whitespace/case",
+		)
 		.Err(e) => t.Fail("HexDecodeBytes whitespace/case failed: " + e.ToString())
 	}
 	match HexDecodeBytes("") {
@@ -846,7 +904,13 @@ fun TestByteAndHexWrapperBoundaries(t: ^testing.Test) {
 @Test
 fun TestMalformedTruncatedAndSecurityRejections(t: ^testing.Test) {
 	// MessagePack reserved 0xc1, empty, trailing, truncated headers & oversized claims, invalid UTF-8
-	let badMsgpackHex: List[String] = ["", "c1", "9201c1", "81a16bc1", "0001", "cc", "cd01", "ce000102", "cf00010203040506", "d0", "d100", "d2000102", "d300010203040506", "ca3f8000", "cb3ff00000000000", "a568656c6c", "d9056162", "da00056162", "dbffffffff61", "c4030102", "c500040102", "c6ffffffff01", "d4", "d401", "d6ff010203", "c70401aabb", "c9ffffffff01aa", "9201", "dc00050102", "ddffffffff01", "81a161", "df7fffffffa16101", "a2c328", "a2c0af", "a3eda080"]
+	let badMsgpackHex: List[String] = [
+		"", "c1", "9201c1", "81a16bc1", "0001", "cc", "cd01", "ce000102", "cf00010203040506", "d0",
+		"d100", "d2000102", "d300010203040506", "ca3f8000", "cb3ff00000000000", "a568656c6c",
+		"d9056162", "da00056162", "dbffffffff61", "c4030102", "c500040102", "c6ffffffff01", "d4",
+		"d401", "d6ff010203", "c70401aabb", "c9ffffffff01aa", "9201", "dc00050102", "ddffffffff01",
+		"81a161", "df7fffffffa16101", "a2c328", "a2c0af", "a3eda080",
+	]
 	for h in badMsgpackHex {
 		let raw = match HexDecodeBytes(h) {
 			.Ok(b) => b
@@ -858,7 +922,13 @@ fun TestMalformedTruncatedAndSecurityRejections(t: ^testing.Test) {
 	}
 
 	// CBOR malformed, truncated, reserved AI 28..30, break misuse, split UTF-8, overflow I64
-	let badCborHex: List[String] = ["", "ff", "0000", "1c", "1d", "1e", "1f", "3f", "df", "fc", "fd", "fe", "f818", "f800", "3b8000000000000000", "3bffffffffffffffff", "18", "1901", "1a010203", "1b01020304050607", "f900", "fa000102", "fb00010203040506", "440102", "5bffffffffffffffff", "644142", "62c328", "5f420102", "5f6161ff", "5f5f4101ffff", "7f6161", "7f4161ff", "7f61c361bcff", "8201ff", "9f0102", "9bffffffffffffffff", "bf6161ff", "bf616101", "bbffffffffffffffff", "c0"]
+	let badCborHex: List[String] = [
+		"", "ff", "0000", "1c", "1d", "1e", "1f", "3f", "df", "fc", "fd", "fe", "f818", "f800",
+		"3b8000000000000000", "3bffffffffffffffff", "18", "1901", "1a010203", "1b01020304050607",
+		"f900", "fa000102", "fb00010203040506", "440102", "5bffffffffffffffff", "644142", "62c328",
+		"5f420102", "5f6161ff", "5f5f4101ffff", "7f6161", "7f4161ff", "7f61c361bcff", "8201ff",
+		"9f0102", "9bffffffffffffffff", "bf6161ff", "bf616101", "bbffffffffffffffff", "c0",
+	]
 	for h in badCborHex {
 		let raw = match HexDecodeBytes(h) {
 			.Ok(b) => b
@@ -891,13 +961,13 @@ fun TestMalformedTruncatedAndSecurityRejections(t: ^testing.Test) {
 	if let .Ok(_) = ToJsonValue(Value.Bin([1u8])) {
 		t.Fail("ToJsonValue must reject raw binary")
 	}
-	if let .Ok(_) = JsonToMsgpack("{\"trailing\":1,}") {
+	if let .Ok(_) = JsonToMsgpack(#"{"trailing":1,}"#) {
 		t.Fail("JsonToMsgpack must reject trailing comma")
 	}
 	if let .Ok(_) = JsonToMsgpack("01") {
 		t.Fail("JsonToMsgpack must reject leading zero integer")
 	}
-	if let .Ok(_) = JsonToMsgpack("\"\\uD83D\"") {
+	if let .Ok(_) = JsonToMsgpack(#""\uD83D""#) {
 		t.Fail("JsonToMsgpack must reject unpaired surrogate")
 	}
 	let negCheck = math.Abs(-1.0)
@@ -907,7 +977,12 @@ fun TestMalformedTruncatedAndSecurityRejections(t: ^testing.Test) {
 @Test
 fun TestReadmeExampleCborSequenceAndNestingDepth(t: ^testing.Test) {
 	// README example verification
-	let doc = FromStringMap([.("service", Value.Str("lin-gateway")), .("seq", Value.Int(42)), .("ts", Timestamp(1700000000, 500000000u32)), .("payload", Value.Bin([0xDEu8, 0xADu8, 0xBEu8, 0xEFu8]))])
+	let doc = FromStringMap([
+		.("service", Value.Str("lin-gateway")),
+		.("seq", Value.Int(42)),
+		.("ts", Timestamp(1700000000, 500000000u32)),
+		.("payload", Value.Bin([0xDEu8, 0xADu8, 0xBEu8, 0xEFu8])),
+	])
 	let wire = MustEncode(t, doc)
 	let decoded = MustDecode(t, wire)
 	if let .Some(name) = decoded.Get("service") {
@@ -962,7 +1037,10 @@ fun TestReadmeExampleCborSequenceAndNestingDepth(t: ^testing.Test) {
 			.(Value.Nil, 0)
 		}
 	}
-	t.Assert(c0.0.Equals(Value.Int(100)) && c1.0.Equals(Value.Float(1.5)) && c2.0.Equals(Value.Str("seq")), "DecodeCborAt items")
+	t.Assert(
+		c0.0.Equals(Value.Int(100)) && c1.0.Equals(Value.Float(1.5)) && c2.0.Equals(Value.Str("seq")),
+		"DecodeCborAt items",
+	)
 	t.Equal(c2.1, cborSeq.Len())
 
 	// Deep nesting DoS protection (> 256 levels) for both MessagePack and CBOR
@@ -986,8 +1064,8 @@ fun TestReadmeExampleCborSequenceAndNestingDepth(t: ^testing.Test) {
 
 @Test
 fun TestStdJsonFloatBridgeAmplificationBoundariesAndTruncationSweep(t: ^testing.Test) {
-	// 1. std.json.JsonValue.Float round-trip through FromJsonValue / ToJsonValue
-	let jWithFloat = match json.JsonValue.Parse("{\"pi\":3.14159,\"neg\":-0.25,\"i\":42}") {
+	// 1. std.json.Value.Float round-trip through FromJsonValue / ToJsonValue
+	let jWithFloat = match json.Value.Parse(#"{"pi":3.14159,"neg":-0.25,"i":42}"#) {
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail("std.json parse failed: " + e.ToString())
@@ -1008,7 +1086,7 @@ fun TestStdJsonFloatBridgeAmplificationBoundariesAndTruncationSweep(t: ^testing.
 		.Ok(jv) => jv
 		.Err(e) => {
 			t.Fail("ToJsonValue failed on float: " + e.ToString())
-			json.JsonValue.Null
+			json.Value.Null
 		}
 	}
 	t.Assert(FromJsonValue(backJson).Equals(vFloat))
@@ -1041,7 +1119,12 @@ fun TestStdJsonFloatBridgeAmplificationBoundariesAndTruncationSweep(t: ^testing.
 	t.Assert(Decode(depth257).Ok() == .None)
 
 	// 4. Truncation sweep at every prefix length of a composite payload
-	let sample = FromStringMap([.("name", Value.Str("lin-msgpack")), .("nums", Value.Array([Value.Int(-100000), Value.Float(2.5), Value.Uint(0xFFFFFFFFFFFFFFFFu64)])), .("bin", Value.Bin([0x01u8, 0x02u8, 0x03u8, 0x04u8])), .("ts", Timestamp(1700000000, 123456789u32))])
+	let sample = FromStringMap([
+		.("name", Value.Str("lin-msgpack")),
+		.("nums", Value.Array([Value.Int(-100000), Value.Float(2.5), Value.Uint(0xFFFFFFFFFFFFFFFFu64)])),
+		.("bin", Value.Bin([0x01u8, 0x02u8, 0x03u8, 0x04u8])),
+		.("ts", Timestamp(1700000000, 123456789u32)),
+	])
 	let mpWire = MustEncode(t, sample)
 	var cut: I64 = 0
 	for cut < mpWire.Len() {
@@ -1070,7 +1153,13 @@ fun TestStdJsonFloatBridgeAmplificationBoundariesAndTruncationSweep(t: ^testing.
 @Test
 fun TestStrictJsonDuplicateKeysMalformedRejectionsAndStdJsonBridge(t: ^testing.Test) {
 	// Duplicate keys must be rejected by both FromJson and JsonToMsgpack, including escaped aliases.
-	let dupInputs: List[String] = ["{\"a\":1,\"a\":2}", "{\"\":1,\"\":2}", "{\"a\":1,\"\\u0061\":2}", "{\"nested\":{\"k\":1,\"k\":2}}", "{\"a\":1,\"b\":2,\"a\":3}"]
+	let dupInputs: List[String] = [
+		#"{"a":1,"a":2}"#,
+		#"{"":1,"":2}"#,
+		#"{"a":1,"\u0061":2}"#,
+		#"{"nested":{"k":1,"k":2}}"#,
+		#"{"a":1,"b":2,"a":3}"#,
+	]
 	for src in dupInputs {
 		if let .Ok(_) = FromJson(src) {
 			t.Fail("FromJson must reject duplicate key: " + src)
@@ -1081,7 +1170,27 @@ fun TestStrictJsonDuplicateKeysMalformedRejectionsAndStdJsonBridge(t: ^testing.T
 	}
 
 	// Malformed JSON must be rejected rather than silently repaired or trimmed.
-	let malformed: List[String] = ["", "{", "[", "{\"a\" 1}", "{\"a\":}", "[1,]", "{\"a\":1,}", "{\"a\":1} extra", "{\"a\":01}", "{\"a\":1e}", "{\"a\":.5}", "{\"a\":+1}", "{\"a\":\"\\q\"}", "\"\\u12\"", "\"\\uDC00\"", "NaN", "Infinity", "{1:2}", "[1]]"]
+	let malformed: List[String] = [
+		"",
+		"{",
+		"[",
+		#"{"a" 1}"#,
+		#"{"a":}"#,
+		"[1,]",
+		#"{"a":1,}"#,
+		#"{"a":1} extra"#,
+		#"{"a":01}"#,
+		#"{"a":1e}"#,
+		#"{"a":.5}"#,
+		#"{"a":+1}"#,
+		#"{"a":"\q"}"#,
+		#""\u12""#,
+		#""\uDC00""#,
+		"NaN",
+		"Infinity",
+		"{1:2}",
+		"[1]]",
+	]
 	for src in malformed {
 		if let .Ok(_) = FromJson(src) {
 			t.Fail("FromJson must reject malformed JSON: " + src)
@@ -1090,8 +1199,8 @@ fun TestStrictJsonDuplicateKeysMalformedRejectionsAndStdJsonBridge(t: ^testing.T
 			t.Fail("JsonToMsgpack must reject malformed JSON: " + src)
 		}
 	}
-	var ctrlSb = StringBuilder.New()
-	ctrlSb.Append("{\"a\":\"line")
+	let ctrlSb = StringBuilder.New()
+	ctrlSb.Append(#"{"a":"line"#)
 	ctrlSb.AppendByte(0x0Au8)
 	ctrlSb.Append("break\"}")
 	if let .Ok(_) = FromJson(ctrlSb.Build()) {
@@ -1099,7 +1208,7 @@ fun TestStrictJsonDuplicateKeysMalformedRejectionsAndStdJsonBridge(t: ^testing.T
 	}
 
 	// JSON nesting beyond MAX_NESTING_DEPTH (256) is rejected.
-	var deepSb = StringBuilder.New()
+	let deepSb = StringBuilder.New()
 	var d: I64 = 0
 	for d < 257 {
 		deepSb.AppendByte(b'[')
@@ -1116,7 +1225,7 @@ fun TestStrictJsonDuplicateKeysMalformedRejectionsAndStdJsonBridge(t: ^testing.T
 	}
 
 	// std.json value-type bridge: nested arrays/objects survive round-trip with deterministic sortKeys output.
-	let stdDoc = match json.JsonValue.Parse("{\"b\":[1,{\"z\":true,\"a\":null}],\"a\":\"x\"}") {
+	let stdDoc = match json.Value.Parse(#"{"b":[1,{"z":true,"a":null}],"a":"x"}"#) {
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail("std.json parse failed: " + e.ToString())
@@ -1131,10 +1240,10 @@ fun TestStrictJsonDuplicateKeysMalformedRejectionsAndStdJsonBridge(t: ^testing.T
 			return
 		}
 	}
-	t.Equal(bridgeBack.StringifyWith(json.StringifyOptions{ sortKeys: true }), "{\"a\":\"x\",\"b\":[1,{\"a\":null,\"z\":true}]}")
+	t.Equal(bridgeBack.StringifyWith(json.StringifyConfig{ sortKeys: true }), #"{"a":"x","b":[1,{"a":null,"z":true}]}"#)
 
 	// std.json rejects duplicate keys by default with DuplicateKey.
-	match json.JsonValue.Parse("{\"a\":1,\"a\":2}") {
+	match json.Value.Parse(#"{"a":1,"a":2}"#) {
 		.Ok(_) => t.Fail("std.json.Parse must reject duplicate keys")
 		.Err(e) => t.Assert(e.kind == .DuplicateKey, "std.json duplicate key error kind")
 	}
@@ -1182,7 +1291,24 @@ fun TestBulkAppendPathsLargeBinaryAndString(t: ^testing.Test) {
 fun TestEncodeBufferPreallocationAndBulkRoundTrips(t: ^testing.Test) {
 	let raw = MakePatternBytes(20000)
 	let text = MakeRepeatedByteString(b'm', 17000)
-	let nested = FromStringMap([.("bin", Value.Bin(raw)), .("str", Value.Str(text)), .("ext", Value.Ext(-7 as I8, raw)), .("arr", Value.Array([Value.Int(-1), Value.Uint(0xFFFFFFFFFFFFFFFFu64), Value.Float(1.5), Value.Bool(true), Value.Nil, Value.Str("")])), .("map", Value.Map([.(Value.Int(1), Value.Bin(List[U8].New())), .(Value.Str("k"), Value.Ext(3, List[U8].New()))])), .("ts", Timestamp(1700000000, 123u32))])
+	let nested = FromStringMap([
+		.("bin", Value.Bin(raw)),
+		.("str", Value.Str(text)),
+		.("ext", Value.Ext(-7 as I8, raw)),
+		.("arr", Value.Array([
+			Value.Int(-1),
+			Value.Uint(0xFFFFFFFFFFFFFFFFu64),
+			Value.Float(1.5),
+			Value.Bool(true),
+			Value.Nil,
+			Value.Str(""),
+		])),
+		.("map", Value.Map([
+			.(Value.Int(1), Value.Bin(List[U8].New())),
+			.(Value.Str("k"), Value.Ext(3, List[U8].New())),
+		])),
+		.("ts", Timestamp(1700000000, 123u32)),
+	])
 	let wire = MustEncode(t, nested)
 	t.Assert(MustDecode(t, wire).Equals(nested), "nested preallocated encode round-trip")
 
@@ -1213,7 +1339,14 @@ fun TestEncodeBufferPreallocationAndBulkRoundTrips(t: ^testing.Test) {
 	t.Assert(EqualBytes(second, wire), "second EncodeInto append matches Encode")
 
 	// CBOR preallocation path preserves tagged/nested/empty/bulk values.
-	let cborDoc = Value.Tag(99u64, box FromStringMap([.("bin", Value.Bin(raw)), .("str", Value.Str(text)), .("emptyBin", Value.Bin(List[U8].New())), .("emptyStr", Value.Str("")), .("arr", Value.Array([Value.Int(-1), Value.Uint(0xFFFFFFFFFFFFFFFFu64), Value.Float(1.5), Value.Simple(255u8)])), .("map", Value.Map([.(Value.Int(1), Value.Nil), .(Value.Str("k"), Value.Bool(false))]))]))
+	let cborDoc = Value.Tag(99u64, box FromStringMap([
+		.("bin", Value.Bin(raw)),
+		.("str", Value.Str(text)),
+		.("emptyBin", Value.Bin(List[U8].New())),
+		.("emptyStr", Value.Str("")),
+		.("arr", Value.Array([Value.Int(-1), Value.Uint(0xFFFFFFFFFFFFFFFFu64), Value.Float(1.5), Value.Simple(255u8)])),
+		.("map", Value.Map([.(Value.Int(1), Value.Nil), .(Value.Str("k"), Value.Bool(false))])),
+	]))
 	let cborWire = MustEncodeCbor(t, cborDoc)
 	t.Assert(MustDecodeCbor(t, cborWire).Equals(cborDoc), "nested preallocated CBOR encode round-trip")
 
@@ -1223,7 +1356,10 @@ fun TestEncodeBufferPreallocationAndBulkRoundTrips(t: ^testing.Test) {
 		.Err(e) => {
 			t.Assert(e.kind == .Unsupported, "Tag encode error kind")
 			t.Equal(e.message, "msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first")
-			t.Equal(e.ToString(), "unsupported: msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first")
+			t.Equal(
+				e.ToString(),
+				"unsupported: msgpack: CBOR Tag cannot be encoded directly as MessagePack; call UnwrapTags() first",
+			)
 		}
 	}
 	match Encode(Value.Simple(1u8)) {
