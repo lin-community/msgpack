@@ -460,9 +460,10 @@ pub fun FromJsonValue(j: json.Value) -> Value {
 	}
 }
 
-/// Converts a `msgpack.Value` into a `std.json.Value`, returning an error on types incompatible with `std.json.Value`
-/// (such as non-string map keys, non-finite floats, `Uint > I64_MAX`, or raw binary/ext payloads).
-pub fun ToJsonValue(v: Value) -> json.Value ! MsgpackError {
+fun ToJsonValueAtDepth(v: Value, depth: I64) -> json.Value ! MsgpackError {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err(MsgpackError.New(.LimitExceeded, "msgpack: maximum nesting depth exceeded"))
+	}
 	match v {
 		.Nil => .Ok(json.Value.Null)
 		.Simple(sv) => {
@@ -492,7 +493,7 @@ pub fun ToJsonValue(v: Value) -> json.Value ! MsgpackError {
 		.Array(items) => {
 			let out: List[json.Value] = List[json.Value].WithCapacity(items.Len())
 			for item in items {
-				out.Push(try ToJsonValue(item))
+				out.Push(try ToJsonValueAtDepth(item, depth + 1))
 			}
 			.Ok(json.Value.Arr(out))
 		}
@@ -509,15 +510,21 @@ pub fun ToJsonValue(v: Value) -> json.Value ! MsgpackError {
 						"msgpack: duplicate object key \"" + keyStr + "\" cannot convert to std.json.Value",
 					))
 				}
-				let jv = try ToJsonValue(pair.1)
+				let jv = try ToJsonValueAtDepth(pair.1, depth + 1)
 				out.Set(keyStr, jv)
 			}
 			.Ok(json.Value.Obj(out))
 		}
-		.Tag(_, inner) => ToJsonValue(*inner)
+		.Tag(_, inner) => ToJsonValueAtDepth(*inner, depth + 1)
 		.Bin(_) => .Err(MsgpackError.New(.Unsupported, "msgpack: binary payload cannot convert directly to std.json.Value"))
 		.Ext(_, _) => .Err(MsgpackError.New(.Unsupported, "msgpack: extension payload cannot convert directly to std.json.Value"))
 	}
+}
+
+/// Converts a `msgpack.Value` into a `std.json.Value`, returning an error on types incompatible with `std.json.Value`
+/// (such as non-string map keys, non-finite floats, `Uint > I64_MAX`, or raw binary/ext payloads).
+pub fun ToJsonValue(v: Value) -> json.Value ! MsgpackError {
+	ToJsonValueAtDepth(v, 0)
 }
 
 fun AppendEscapedJsonString(sb: StringBuilder, s: String) {

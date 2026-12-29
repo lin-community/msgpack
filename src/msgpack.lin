@@ -81,41 +81,25 @@ pub enum Value {
 /// Reinterprets an IEEE-754 `F64` as its raw 64-bit unsigned integer bit pattern.
 @NoGC
 pub fun F64ToBits(v: F64) -> U64 {
-	// SAFETY: identical-size stack IEEE-754 bit reinterpretation (F32/F64 <-> U32/U64).
-	unsafe {
-		var f: F64 = v
-		*(&f as *U64)
-	}
+	v.ToBits()
 }
 
 /// Reinterprets a raw 64-bit unsigned integer bit pattern as an IEEE-754 `F64`.
 @NoGC
 pub fun F64FromBits(bits: U64) -> F64 {
-	// SAFETY: identical-size stack IEEE-754 bit reinterpretation (F32/F64 <-> U32/U64).
-	unsafe {
-		var b: U64 = bits
-		*(&b as *F64)
-	}
+	F64.FromBits(bits)
 }
 
 /// Reinterprets an IEEE-754 `F32` as its raw 32-bit unsigned integer bit pattern.
 @NoGC
 pub fun F32ToBits(v: F32) -> U32 {
-	// SAFETY: identical-size stack IEEE-754 bit reinterpretation (F32/F64 <-> U32/U64).
-	unsafe {
-		var f: F32 = v
-		*(&f as *U32)
-	}
+	v.ToBits()
 }
 
 /// Reinterprets a raw 32-bit unsigned integer bit pattern as an IEEE-754 `F32`.
 @NoGC
 pub fun F32FromBits(bits: U32) -> F32 {
-	// SAFETY: identical-size stack IEEE-754 bit reinterpretation (F32/F64 <-> U32/U64).
-	unsafe {
-		var b: U32 = bits
-		*(&b as *F32)
-	}
+	F32.FromBits(bits)
 }
 
 /// Converts a 16-bit IEEE-754 binary16 (half-precision) bit pattern into an exact `F64`.
