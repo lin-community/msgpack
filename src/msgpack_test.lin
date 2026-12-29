@@ -1651,3 +1651,97 @@ fun TestConcurrentMsgpackRaceStress(t: ^testing.Test) {
 	}
 	t.Assert(allOk, "8 concurrent msgpack workers passed race stress")
 }
+
+@Test
+fun TestZeroCopyDecodeSliceAndStreamingReaderWriter(t: ^testing.Test) {
+	// MsgpackWriter.Into writes directly into caller buffer without building Value AST.
+	let dst: List[U8] = List[U8].WithCapacity(256)
+	var w = MsgpackWriter.Into(dst)
+	t.AssertOk(w.WriteMapHeader(7))
+	t.AssertOk(w.WriteStr("id"))
+	w.WriteInt(123456789)
+	t.AssertOk(w.WriteStr("neg"))
+	w.WriteInt(-9876543210)
+	t.AssertOk(w.WriteStr("big"))
+	w.WriteUint(0xFEDCBA9876543210u64)
+	t.AssertOk(w.WriteStr("active"))
+	w.WriteBool(true)
+	t.AssertOk(w.WriteStr("score"))
+	w.WriteFloat(98.75)
+	t.AssertOk(w.WriteStr("bin"))
+	t.AssertOk(w.WriteBinSlice(b"\x01\x02\xFE\xFF"))
+	t.AssertOk(w.WriteStr("meta"))
+	t.AssertOk(w.WriteArrayHeader(3))
+	w.WriteNil()
+	t.AssertOk(w.WriteStr("hello-ascii-fast-path-utf8-🚀"))
+	t.AssertOk(w.WriteExtSlice(7 as I8, b"extdata"))
+
+	t.Equal(dst.Len(), w.Len())
+	t.Assert(w.AsSlice() == dst.AsSlice())
+
+	// DecodeSlice produces identical AST to Decode(List[U8]).
+	let astFromSlice = t.AssertOk(DecodeSlice(w.AsSlice()))
+	let astFromList = t.AssertOk(Decode(dst))
+	t.Assert(astFromSlice.Equals(astFromList))
+
+	// DecodeSliceAt streams consecutive values from a slice.
+	let twoBuf: List[U8] = []
+	var w2 = MsgpackWriter.Into(twoBuf)
+	w2.WriteInt(42)
+	t.AssertOk(w2.WriteStr("second"))
+	let first = t.AssertOk(DecodeSliceAt(w2.AsSlice(), 0))
+	t.Equal(first.0.AsInt(), .Some(42))
+	let second = t.AssertOk(DecodeSliceAt(w2.AsSlice(), first.1))
+	t.Equal(second.0.AsStr(), .Some("second"))
+	t.Equal(second.1, w2.Len())
+
+	// MsgpackReader streams every field zero-copy without AST allocation.
+	var r = MsgpackReader.FromSlice(w.AsSlice())
+	t.Assert(t.AssertOk(r.PeekKind()) == .Map)
+	t.Equal(t.AssertOk(r.ReadMapHeader()), 7)
+
+	t.Assert(t.AssertOk(r.ReadStrSlice()) == b"id")
+	t.Equal(t.AssertOk(r.ReadInt()), 123456789)
+
+	t.Assert(t.AssertOk(r.ReadStrSlice()) == b"neg")
+	t.Equal(t.AssertOk(r.ReadInt()), -9876543210)
+
+	t.Assert(t.AssertOk(r.ReadStrSlice()) == b"big")
+	t.Assert(t.AssertOk(r.ReadUint()) == 0xFEDCBA9876543210u64)
+
+	t.Assert(t.AssertOk(r.ReadStrSlice()) == b"active")
+	t.Assert(t.AssertOk(r.ReadBool()))
+
+	t.Assert(t.AssertOk(r.ReadStrSlice()) == b"score")
+	t.Assert(t.AssertOk(r.ReadFloat()) == 98.75)
+
+	t.Assert(t.AssertOk(r.ReadStrSlice()) == b"bin")
+	t.Assert(t.AssertOk(r.ReadBinSlice()) == b"\x01\x02\xFE\xFF")
+
+	t.Assert(t.AssertOk(r.ReadStrSlice()) == b"meta")
+	t.Equal(t.AssertOk(r.ReadArrayHeader()), 3)
+	t.AssertOk(r.ReadNil())
+	t.Equal(t.AssertOk(r.ReadStr()), "hello-ascii-fast-path-utf8-🚀")
+	let ext = t.AssertOk(r.ReadExtSlice())
+	t.Equal(ext.0 as I64, 7)
+	t.Assert(ext.1 == b"extdata")
+	t.Assert(r.IsEof())
+
+	// SkipValue skips entire nested structure without allocating.
+	var rSkip = MsgpackReader.FromSlice(w.AsSlice())
+	t.AssertOk(rSkip.SkipValue())
+	t.Assert(rSkip.IsEof())
+
+	// CBOR Slice + EncodeCborInto parity.
+	let cborBuf: List[U8] = List[U8].WithCapacity(128)
+	let cborDoc = FromStringMap([.("k", Value.Str("v")), .("n", Value.Int(-5))])
+	t.AssertOk(EncodeCborInto(cborBuf, cborDoc))
+	let cborDec = t.AssertOk(DecodeCborSlice(cborBuf.AsSlice()))
+	t.Assert(cborDec.Equals(cborDoc))
+
+	// Invalid UTF-8 rejected by IsValidUtf8Bytes and MsgpackReader.ReadStrSlice.
+	t.Assert(!IsValidUtf8Bytes(b"abcdefgh\xC0\xAF"))
+	let badUtf8: List[U8] = [0xA2u8, 0xC0u8, 0xAFu8]
+	var badR = MsgpackReader.FromSlice(badUtf8.AsSlice())
+	t.Assert(badR.ReadStrSlice().IsErr())
+}

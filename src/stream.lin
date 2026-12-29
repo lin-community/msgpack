@@ -1,0 +1,805 @@
+//! Zero-allocation streaming MessagePack reader and writer operating directly on `Slice[U8]` / `List[U8]`.
+
+/// Discriminator of the next MessagePack token peeked by `MsgpackReader`.
+pub enum MsgpackKind {
+	Nil
+	Bool
+	Int
+	Uint
+	Float
+	Str
+	Bin
+	Array
+	Map
+	Ext
+}
+
+def MsgpackKind: Eq {
+	pub fun Eq(self, other: MsgpackKind) -> Bool {
+		match self {
+			.Nil => match other {
+				.Nil => true
+				_ => false
+			}
+			.Bool => match other {
+				.Bool => true
+				_ => false
+			}
+			.Int => match other {
+				.Int => true
+				_ => false
+			}
+			.Uint => match other {
+				.Uint => true
+				_ => false
+			}
+			.Float => match other {
+				.Float => true
+				_ => false
+			}
+			.Str => match other {
+				.Str => true
+				_ => false
+			}
+			.Bin => match other {
+				.Bin => true
+				_ => false
+			}
+			.Array => match other {
+				.Array => true
+				_ => false
+			}
+			.Map => match other {
+				.Map => true
+				_ => false
+			}
+			.Ext => match other {
+				.Ext => true
+				_ => false
+			}
+		}
+	}
+}
+
+/// Zero-copy streaming MessagePack decoder over `Slice[U8]` avoiding dynamic `Value` AST allocations.
+pub struct MsgpackReader {
+	data: Slice[U8]
+	pos: I64
+	maxDepth: I64
+}
+
+def MsgpackReader {
+	/// Creates a zero-copy `MsgpackReader` directly over a `Slice[U8]`.
+	pub fun FromSlice(data: Slice[U8]) -> MsgpackReader {
+		MsgpackReader{ data: data; pos: 0; maxDepth: MAX_NESTING_DEPTH }
+	}
+
+	/// Creates a `MsgpackReader` over a `List[U8]`.
+	pub fun New(data: List[U8]) -> MsgpackReader {
+		MsgpackReader.FromSlice(data.AsSlice())
+	}
+
+	/// Returns `true` when all bytes have been consumed.
+	pub fun IsEof(self) -> Bool {
+		self.pos >= self.data.Len()
+	}
+
+	/// Returns the number of unread bytes remaining.
+	pub fun Remaining(self) -> I64 {
+		self.data.Len() - self.pos
+	}
+
+	/// Returns the current byte offset.
+	pub fun Position(self) -> I64 {
+		self.pos
+	}
+
+	/// Peeks the `MsgpackKind` of the next value without advancing the cursor.
+	pub fun PeekKind(self) -> MsgpackKind ! MsgpackError {
+		if self.pos >= self.data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: unexpected end of input"))
+		}
+		let b = self.data[self.pos]
+		if b <= 0x7Fu8 || b >= 0xE0u8 {
+			return .Ok(.Int)
+		}
+		if b <= 0x8Fu8 {
+			return .Ok(.Map)
+		}
+		if b <= 0x9Fu8 {
+			return .Ok(.Array)
+		}
+		if b <= 0xBFu8 {
+			return .Ok(.Str)
+		}
+		match b {
+			0xC0u8 => .Ok(.Nil)
+			0xC1u8 => .Err(MsgpackError.New(.Parse, "msgpack: encountered reserved format byte 0xc1"))
+			0xC2u8 => .Ok(.Bool)
+			0xC3u8 => .Ok(.Bool)
+			0xC4u8 => .Ok(.Bin)
+			0xC5u8 => .Ok(.Bin)
+			0xC6u8 => .Ok(.Bin)
+			0xC7u8 => .Ok(.Ext)
+			0xC8u8 => .Ok(.Ext)
+			0xC9u8 => .Ok(.Ext)
+			0xCAu8 => .Ok(.Float)
+			0xCBu8 => .Ok(.Float)
+			0xCCu8 => .Ok(.Uint)
+			0xCDu8 => .Ok(.Uint)
+			0xCEu8 => .Ok(.Uint)
+			0xCFu8 => .Ok(.Uint)
+			0xD0u8 => .Ok(.Int)
+			0xD1u8 => .Ok(.Int)
+			0xD2u8 => .Ok(.Int)
+			0xD3u8 => .Ok(.Int)
+			0xD4u8 => .Ok(.Ext)
+			0xD5u8 => .Ok(.Ext)
+			0xD6u8 => .Ok(.Ext)
+			0xD7u8 => .Ok(.Ext)
+			0xD8u8 => .Ok(.Ext)
+			0xD9u8 => .Ok(.Str)
+			0xDAu8 => .Ok(.Str)
+			0xDBu8 => .Ok(.Str)
+			0xDCu8 => .Ok(.Array)
+			0xDDu8 => .Ok(.Array)
+			0xDEu8 => .Ok(.Map)
+			0xDFu8 => .Ok(.Map)
+			_ => .Err(MsgpackError.New(.Parse, "msgpack: unknown format byte"))
+		}
+	}
+
+	/// Reads a `nil` (`0xC0`) token.
+	pub fun ReadNil(var self) -> Unit ! MsgpackError {
+		if self.pos >= self.data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: unexpected end of input"))
+		}
+		if self.data[self.pos] != MP_NIL {
+			return .Err(MsgpackError.New(.Parse, "msgpack: expected nil"))
+		}
+		self.pos += 1
+		.Ok(.())
+	}
+
+	/// Reads a boolean (`0xC2` / `0xC3`) token.
+	pub fun ReadBool(var self) -> Bool ! MsgpackError {
+		if self.pos >= self.data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: unexpected end of input"))
+		}
+		let b = self.data[self.pos]
+		if b == MP_FALSE {
+			self.pos += 1
+			return .Ok(false)
+		}
+		if b == MP_TRUE {
+			self.pos += 1
+			return .Ok(true)
+		}
+		.Err(MsgpackError.New(.Parse, "msgpack: expected bool"))
+	}
+
+	/// Reads any MessagePack integer representable as `I64`.
+	pub fun ReadInt(var self) -> I64 ! MsgpackError {
+		if self.pos >= self.data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: unexpected end of input"))
+		}
+		let b = self.data[self.pos]
+		let next = self.pos + 1
+		if b <= 0x7Fu8 {
+			self.pos = next
+			return .Ok(b as I64)
+		}
+		if b >= 0xE0u8 {
+			self.pos = next
+			return .Ok(b as I64 - 256)
+		}
+		let n = self.data.Len()
+		if b == MP_UINT8 {
+			if next >= n {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint8"))
+			}
+			self.pos = next + 1
+			return .Ok(self.data[next] as I64)
+		}
+		if b == MP_UINT16 {
+			if n - next < 2 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint16"))
+			}
+			let v = ReadBeU16Slice(self.data, next) as I64
+			self.pos = next + 2
+			return .Ok(v)
+		}
+		if b == MP_UINT32 {
+			if n - next < 4 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint32"))
+			}
+			let v = ReadBeU32Slice(self.data, next) as I64
+			self.pos = next + 4
+			return .Ok(v)
+		}
+		if b == MP_UINT64 {
+			if n - next < 8 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint64"))
+			}
+			let u = ReadBeU64Slice(self.data, next)
+			if u > MAX_I64_AS_U64 {
+				return .Err(MsgpackError.New(.LimitExceeded, "msgpack: uint64 overflows I64"))
+			}
+			self.pos = next + 8
+			return .Ok(u as I64)
+		}
+		if b == MP_INT8 {
+			if next >= n {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated int8"))
+			}
+			let raw = self.data[next] as I64
+			self.pos = next + 1
+			return .Ok(if raw >= 128 { raw - 256 } else { raw })
+		}
+		if b == MP_INT16 {
+			if n - next < 2 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated int16"))
+			}
+			let raw = ReadBeU16Slice(self.data, next) as I64
+			self.pos = next + 2
+			return .Ok(if raw >= 32768 { raw - 65536 } else { raw })
+		}
+		if b == MP_INT32 {
+			if n - next < 4 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated int32"))
+			}
+			let raw = ReadBeU32Slice(self.data, next) as I64
+			self.pos = next + 4
+			return .Ok(if raw >= 2147483648 {
+				raw - 4294967296
+			} else {
+				raw
+			})
+		}
+		if b == MP_INT64 {
+			if n - next < 8 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated int64"))
+			}
+			let raw = ReadBeU64Slice(self.data, next)
+			self.pos = next + 8
+			return .Ok(raw as I64)
+		}
+		.Err(MsgpackError.New(.Parse, "msgpack: expected integer"))
+	}
+
+	/// Reads any non-negative MessagePack integer as `U64`.
+	pub fun ReadUint(var self) -> U64 ! MsgpackError {
+		if self.pos >= self.data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: unexpected end of input"))
+		}
+		let b = self.data[self.pos]
+		let next = self.pos + 1
+		if b <= 0x7Fu8 {
+			self.pos = next
+			return .Ok(b as U64)
+		}
+		let n = self.data.Len()
+		if b == MP_UINT8 {
+			if next >= n {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint8"))
+			}
+			self.pos = next + 1
+			return .Ok(self.data[next] as U64)
+		}
+		if b == MP_UINT16 {
+			if n - next < 2 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint16"))
+			}
+			let v = ReadBeU16Slice(self.data, next) as U64
+			self.pos = next + 2
+			return .Ok(v)
+		}
+		if b == MP_UINT32 {
+			if n - next < 4 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint32"))
+			}
+			let v = ReadBeU32Slice(self.data, next) as U64
+			self.pos = next + 4
+			return .Ok(v)
+		}
+		if b == MP_UINT64 {
+			if n - next < 8 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated uint64"))
+			}
+			let u = ReadBeU64Slice(self.data, next)
+			self.pos = next + 8
+			return .Ok(u)
+		}
+		let signed = try self.ReadInt()
+		if signed < 0 {
+			return .Err(MsgpackError.New(.Parse, "msgpack: expected unsigned integer"))
+		}
+		.Ok(signed as U64)
+	}
+
+	/// Reads a MessagePack `float32` or `float64` as `F64`.
+	pub fun ReadFloat(var self) -> F64 ! MsgpackError {
+		if self.pos >= self.data.Len() {
+			return .Err(MsgpackError.New(.Parse, "msgpack: unexpected end of input"))
+		}
+		let b = self.data[self.pos]
+		let next = self.pos + 1
+		let n = self.data.Len()
+		if b == MP_FLOAT64 {
+			if n - next < 8 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated float64"))
+			}
+			let bits = ReadBeU64Slice(self.data, next)
+			self.pos = next + 8
+			return .Ok(F64FromBits(bits))
+		}
+		if b == MP_FLOAT32 {
+			if n - next < 4 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated float32"))
+			}
+			let bits = ReadBeU32Slice(self.data, next)
+			self.pos = next + 4
+			return .Ok(DecodeFloat32Bits(bits))
+		}
+		.Err(MsgpackError.New(.Parse, "msgpack: expected float"))
+	}
+
+	/// Reads a UTF-8 validated MessagePack string as a zero-copy `Slice[U8]` (no `String` allocation).
+	pub fun ReadStrSlice(var self) -> Slice[U8] ! MsgpackError {
+		let n = self.data.Len()
+		if self.pos >= n {
+			return .Err(MsgpackError.New(.Parse, "msgpack: unexpected end of input"))
+		}
+		let b = self.data[self.pos]
+		var start = self.pos + 1
+		var byteLen: I64 = 0
+		if b >= 0xA0u8 && b <= 0xBFu8 {
+			byteLen = (b & 0x1Fu8) as I64
+		} else if b == MP_STR8 {
+			if start >= n {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated str8 header"))
+			}
+			byteLen = self.data[start] as I64
+			start += 1
+		} else if b == MP_STR16 {
+			if n - start < 2 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated str16 header"))
+			}
+			byteLen = ReadBeU16Slice(self.data, start) as I64
+			start += 2
+		} else if b == MP_STR32 {
+			if n - start < 4 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated str32 header"))
+			}
+			byteLen = ReadBeU32Slice(self.data, start) as I64
+			start += 4
+		} else {
+			return .Err(MsgpackError.New(.Parse, "msgpack: expected string"))
+		}
+		if byteLen > n - start {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated string payload"))
+		}
+		let sl = self.data[start..start + byteLen]
+		if byteLen > 0 && !IsValidUtf8Bytes(sl) {
+			return .Err(MsgpackError.New(.Parse, "msgpack: invalid UTF-8 in string"))
+		}
+		self.pos = start + byteLen
+		.Ok(sl)
+	}
+
+	/// Reads a UTF-8 validated MessagePack string as a `String`.
+	pub fun ReadStr(var self) -> String ! MsgpackError {
+		let sl = try self.ReadStrSlice()
+		if sl.Len() == 0 {
+			return .Ok("")
+		}
+		.Ok(String.FromBytes(sl))
+	}
+
+	/// Reads a MessagePack binary payload as a zero-copy `Slice[U8]`.
+	pub fun ReadBinSlice(var self) -> Slice[U8] ! MsgpackError {
+		let n = self.data.Len()
+		if self.pos >= n {
+			return .Err(MsgpackError.New(.Parse, "msgpack: unexpected end of input"))
+		}
+		let b = self.data[self.pos]
+		var start = self.pos + 1
+		var byteLen: I64 = 0
+		if b == MP_BIN8 {
+			if start >= n {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated bin8 header"))
+			}
+			byteLen = self.data[start] as I64
+			start += 1
+		} else if b == MP_BIN16 {
+			if n - start < 2 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated bin16 header"))
+			}
+			byteLen = ReadBeU16Slice(self.data, start) as I64
+			start += 2
+		} else if b == MP_BIN32 {
+			if n - start < 4 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated bin32 header"))
+			}
+			byteLen = ReadBeU32Slice(self.data, start) as I64
+			start += 4
+		} else {
+			return .Err(MsgpackError.New(.Parse, "msgpack: expected bin"))
+		}
+		if byteLen > n - start {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated binary payload"))
+		}
+		self.pos = start + byteLen
+		.Ok(self.data[start..start + byteLen])
+	}
+
+	/// Reads a MessagePack array header and returns its element count (validated against remaining bytes).
+	pub fun ReadArrayHeader(var self) -> I64 ! MsgpackError {
+		let n = self.data.Len()
+		if self.pos >= n {
+			return .Err(MsgpackError.New(.Parse, "msgpack: unexpected end of input"))
+		}
+		let b = self.data[self.pos]
+		var start = self.pos + 1
+		var count: I64 = 0
+		if b >= 0x90u8 && b <= 0x9Fu8 {
+			count = (b & 0x0Fu8) as I64
+		} else if b == MP_ARRAY16 {
+			if n - start < 2 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated array16 header"))
+			}
+			count = ReadBeU16Slice(self.data, start) as I64
+			start += 2
+		} else if b == MP_ARRAY32 {
+			if n - start < 4 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated array32 header"))
+			}
+			count = ReadBeU32Slice(self.data, start) as I64
+			start += 4
+		} else {
+			return .Err(MsgpackError.New(.Parse, "msgpack: expected array"))
+		}
+		if count > n - start {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated array payload"))
+		}
+		self.pos = start
+		.Ok(count)
+	}
+
+	/// Reads a MessagePack map header and returns its key-value pair count (validated against remaining bytes).
+	pub fun ReadMapHeader(var self) -> I64 ! MsgpackError {
+		let n = self.data.Len()
+		if self.pos >= n {
+			return .Err(MsgpackError.New(.Parse, "msgpack: unexpected end of input"))
+		}
+		let b = self.data[self.pos]
+		var start = self.pos + 1
+		var count: I64 = 0
+		if b >= 0x80u8 && b <= 0x8Fu8 {
+			count = (b & 0x0Fu8) as I64
+		} else if b == MP_MAP16 {
+			if n - start < 2 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated map16 header"))
+			}
+			count = ReadBeU16Slice(self.data, start) as I64
+			start += 2
+		} else if b == MP_MAP32 {
+			if n - start < 4 {
+				return .Err(MsgpackError.New(.Parse, "msgpack: truncated map32 header"))
+			}
+			count = ReadBeU32Slice(self.data, start) as I64
+			start += 4
+		} else {
+			return .Err(MsgpackError.New(.Parse, "msgpack: expected map"))
+		}
+		if count > (n - start) / 2 {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated map payload"))
+		}
+		self.pos = start
+		.Ok(count)
+	}
+
+	/// Reads a MessagePack ext value as `.(extType, payloadSlice)` without copying the payload.
+	pub fun ReadExtSlice(var self) -> struct(I8, Slice[U8]) ! MsgpackError {
+		let n = self.data.Len()
+		if self.pos >= n {
+			return .Err(MsgpackError.New(.Parse, "msgpack: unexpected end of input"))
+		}
+		let b = self.data[self.pos]
+		var start = self.pos + 1
+		var byteLen: I64 = 0
+		match b {
+			0xD4u8 => byteLen = 1
+			0xD5u8 => byteLen = 2
+			0xD6u8 => byteLen = 4
+			0xD7u8 => byteLen = 8
+			0xD8u8 => byteLen = 16
+			0xC7u8 => {
+				if start >= n {
+					return .Err(MsgpackError.New(.Parse, "msgpack: truncated ext8 header"))
+				}
+				byteLen = self.data[start] as I64
+				start += 1
+			}
+			0xC8u8 => {
+				if n - start < 2 {
+					return .Err(MsgpackError.New(.Parse, "msgpack: truncated ext16 header"))
+				}
+				byteLen = ReadBeU16Slice(self.data, start) as I64
+				start += 2
+			}
+			0xC9u8 => {
+				if n - start < 4 {
+					return .Err(MsgpackError.New(.Parse, "msgpack: truncated ext32 header"))
+				}
+				byteLen = ReadBeU32Slice(self.data, start) as I64
+				start += 4
+			}
+			_ => return .Err(MsgpackError.New(.Parse, "msgpack: expected ext"))
+		}
+		if start >= n {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated ext type byte"))
+		}
+		let extType = self.data[start] as I8
+		let payloadStart = start + 1
+		if byteLen > n - payloadStart {
+			return .Err(MsgpackError.New(.Parse, "msgpack: truncated ext payload"))
+		}
+		self.pos = payloadStart + byteLen
+		.Ok(.(extType, self.data[payloadStart..payloadStart + byteLen]))
+	}
+
+	fun SkipAtDepth(var self, depth: I64) -> Unit ! MsgpackError {
+		if depth > self.maxDepth {
+			return .Err(MsgpackError.New(.LimitExceeded, "msgpack: maximum nesting depth exceeded"))
+		}
+		let kind = try self.PeekKind()
+		match kind {
+			.Nil => self.ReadNil()
+			.Bool => {
+				_ = try self.ReadBool()
+				.Ok(.())
+			}
+			.Int => {
+				_ = try self.ReadInt()
+				.Ok(.())
+			}
+			.Uint => {
+				_ = try self.ReadUint()
+				.Ok(.())
+			}
+			.Float => {
+				_ = try self.ReadFloat()
+				.Ok(.())
+			}
+			.Str => {
+				_ = try self.ReadStrSlice()
+				.Ok(.())
+			}
+			.Bin => {
+				_ = try self.ReadBinSlice()
+				.Ok(.())
+			}
+			.Ext => {
+				_ = try self.ReadExtSlice()
+				.Ok(.())
+			}
+			.Array => {
+				let count = try self.ReadArrayHeader()
+				var i: I64 = 0
+				for i < count {
+					try self.SkipAtDepth(depth + 1)
+					i += 1
+				}
+				.Ok(.())
+			}
+			.Map => {
+				let count = try self.ReadMapHeader()
+				var i: I64 = 0
+				for i < count {
+					try self.SkipAtDepth(depth + 1)
+					try self.SkipAtDepth(depth + 1)
+					i += 1
+				}
+				.Ok(.())
+			}
+		}
+	}
+
+	/// Skips the next MessagePack value (validating structure, nesting depth, and UTF-8) without allocating.
+	pub fun SkipValue(var self) -> Unit ! MsgpackError {
+		self.SkipAtDepth(0)
+	}
+
+	/// Decodes the next MessagePack value into a dynamic `Value` AST node and advances the cursor.
+	pub fun ReadValue(var self) -> Value ! MsgpackError {
+		let res = try DecodeMsgpackSliceAtDepth(self.data, self.pos, 0)
+		self.pos = res.1
+		.Ok(res.0)
+	}
+}
+
+/// Zero-AST streaming MessagePack encoder writing directly into a caller-provided or owned `List[U8]`.
+pub struct MsgpackWriter {
+	buf: List[U8]
+}
+
+def MsgpackWriter {
+	/// Creates a new `MsgpackWriter` with initial capacity.
+	pub fun New() -> MsgpackWriter {
+		MsgpackWriter{ buf: List[U8].WithCapacity(64) }
+	}
+
+	/// Creates a `MsgpackWriter` that appends directly into caller-provided `dst`.
+	pub fun Into(dst: List[U8]) -> MsgpackWriter {
+		MsgpackWriter{ buf: dst }
+	}
+
+	/// Clears the internal buffer while preserving capacity.
+	pub fun Reset(var self) {
+		self.buf.Clear()
+	}
+
+	/// Returns the number of encoded bytes currently buffered.
+	pub fun Len(self) -> I64 {
+		self.buf.Len()
+	}
+
+	/// Returns a zero-copy `Slice[U8]` view of the encoded bytes.
+	pub fun AsSlice(self) -> Slice[U8] {
+		self.buf.AsSlice()
+	}
+
+	/// Returns a copy of the encoded bytes.
+	pub fun Bytes(self) -> List[U8] {
+		let out = List[U8].WithCapacity(self.buf.Len())
+		out.AppendSlice(self.buf.AsSlice())
+		out
+	}
+
+	pub fun WriteNil(var self) {
+		self.buf.Push(MP_NIL)
+	}
+
+	pub fun WriteBool(var self, v: Bool) {
+		self.buf.Push(if v { MP_TRUE } else { MP_FALSE })
+	}
+
+	pub fun WriteInt(var self, n: I64) {
+		EncodeMsgpackInt(self.buf, n)
+	}
+
+	pub fun WriteUint(var self, u: U64) {
+		EncodeMsgpackUint(self.buf, u)
+	}
+
+	pub fun WriteFloat(var self, f: F64) {
+		self.buf.Push(MP_FLOAT64)
+		WriteBeU64(self.buf, F64ToBits(f))
+	}
+
+	pub fun WriteFloat32(var self, f: F32) {
+		self.buf.Push(MP_FLOAT32)
+		WriteBeU32(self.buf, F32ToBits(f))
+	}
+
+	pub fun WriteStrBytes(var self, sb: Slice[U8]) -> Unit ! MsgpackError {
+		let n = sb.Len()
+		if n > MAX_U32_AS_I64 {
+			return .Err(MsgpackError.New(.LimitExceeded, "msgpack: string exceeds 32-bit byte length limit"))
+		}
+		if n <= 31 {
+			self.buf.Push((0xA0 | n) as U8)
+		} else if n <= 255 {
+			self.buf.Push(MP_STR8)
+			self.buf.Push(n as U8)
+		} else if n <= 65535 {
+			self.buf.Push(MP_STR16)
+			WriteBeU16(self.buf, n as U16)
+		} else {
+			self.buf.Push(MP_STR32)
+			WriteBeU32(self.buf, n as U32)
+		}
+		if n > 0 {
+			self.buf.AppendSlice(sb)
+		}
+		.Ok(.())
+	}
+
+	pub fun WriteStr(var self, s: String) -> Unit ! MsgpackError {
+		self.WriteStrBytes(s.Bytes())
+	}
+
+	pub fun WriteBinSlice(var self, bs: Slice[U8]) -> Unit ! MsgpackError {
+		let n = bs.Len()
+		if n > MAX_U32_AS_I64 {
+			return .Err(MsgpackError.New(.LimitExceeded, "msgpack: binary payload exceeds 32-bit byte length limit"))
+		}
+		if n <= 255 {
+			self.buf.Push(MP_BIN8)
+			self.buf.Push(n as U8)
+		} else if n <= 65535 {
+			self.buf.Push(MP_BIN16)
+			WriteBeU16(self.buf, n as U16)
+		} else {
+			self.buf.Push(MP_BIN32)
+			WriteBeU32(self.buf, n as U32)
+		}
+		if n > 0 {
+			self.buf.AppendSlice(bs)
+		}
+		.Ok(.())
+	}
+
+	pub fun WriteArrayHeader(var self, count: I64) -> Unit ! MsgpackError {
+		if count < 0 || count > MAX_U32_AS_I64 {
+			return .Err(MsgpackError.New(.LimitExceeded, "msgpack: array count out of 32-bit range"))
+		}
+		if count <= 15 {
+			self.buf.Push((0x90 | count) as U8)
+		} else if count <= 65535 {
+			self.buf.Push(MP_ARRAY16)
+			WriteBeU16(self.buf, count as U16)
+		} else {
+			self.buf.Push(MP_ARRAY32)
+			WriteBeU32(self.buf, count as U32)
+		}
+		.Ok(.())
+	}
+
+	pub fun WriteMapHeader(var self, count: I64) -> Unit ! MsgpackError {
+		if count < 0 || count > MAX_U32_AS_I64 {
+			return .Err(MsgpackError.New(.LimitExceeded, "msgpack: map count out of 32-bit range"))
+		}
+		if count <= 15 {
+			self.buf.Push((0x80 | count) as U8)
+		} else if count <= 65535 {
+			self.buf.Push(MP_MAP16)
+			WriteBeU16(self.buf, count as U16)
+		} else {
+			self.buf.Push(MP_MAP32)
+			WriteBeU32(self.buf, count as U32)
+		}
+		.Ok(.())
+	}
+
+	pub fun WriteExtSlice(var self, extType: I8, payload: Slice[U8]) -> Unit ! MsgpackError {
+		let n = payload.Len()
+		if n > MAX_U32_AS_I64 {
+			return .Err(MsgpackError.New(.LimitExceeded, "msgpack: ext payload exceeds 32-bit byte length limit"))
+		}
+		let tByte = extType as U8
+		if n == 1 {
+			self.buf.Push(MP_FIXEXT1)
+			self.buf.Push(tByte)
+		} else if n == 2 {
+			self.buf.Push(MP_FIXEXT2)
+			self.buf.Push(tByte)
+		} else if n == 4 {
+			self.buf.Push(MP_FIXEXT4)
+			self.buf.Push(tByte)
+		} else if n == 8 {
+			self.buf.Push(MP_FIXEXT8)
+			self.buf.Push(tByte)
+		} else if n == 16 {
+			self.buf.Push(MP_FIXEXT16)
+			self.buf.Push(tByte)
+		} else if n <= 255 {
+			self.buf.Push(MP_EXT8)
+			self.buf.Push(n as U8)
+			self.buf.Push(tByte)
+		} else if n <= 65535 {
+			self.buf.Push(MP_EXT16)
+			WriteBeU16(self.buf, n as U16)
+			self.buf.Push(tByte)
+		} else {
+			self.buf.Push(MP_EXT32)
+			WriteBeU32(self.buf, n as U32)
+			self.buf.Push(tByte)
+		}
+		if n > 0 {
+			self.buf.AppendSlice(payload)
+		}
+		.Ok(.())
+	}
+}
