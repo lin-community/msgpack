@@ -5,6 +5,7 @@ import core.mem
 
 @When(BuildTarget.ARCH == .X86_64 || BuildTarget.ARCH == .AArch64) {
 	@Inline
+	// SAFETY: caller guarantees `p` is pinned and points to at least 8 readable bytes.
 	unsafe fun ReadU64UnalignedPtr(p: *U8) -> U64 {
 		unsafe {
 			mem.ReadUnaligned[U64](p as *U64)
@@ -14,6 +15,7 @@ import core.mem
 
 @When(BuildTarget.ARCH != .X86_64 && BuildTarget.ARCH != .AArch64) {
 	@Inline
+	// SAFETY: caller guarantees `p` is pinned and points to at least 8 readable bytes.
 	unsafe fun ReadU64UnalignedPtr(p: *U8) -> U64 {
 		unsafe {
 			(p[0] as U64) | ((p[1] as U64) << 8u64) | ((p[2] as U64) << 16u64) |
@@ -26,6 +28,7 @@ import core.mem
 @Inline
 fun ReadBeU16Slice(data: Slice[U8], pos: I64) -> U16 {
 	fixed (data) {
+		// SAFETY: `data` is pinned by `fixed`; callers verify `0 <= pos` and `data.Len() - pos >= 2` before calling.
 		unsafe {
 			let p = data.AsPtr() + pos
 			((p[0] as U16) << 8u16) | (p[1] as U16)
@@ -36,6 +39,7 @@ fun ReadBeU16Slice(data: Slice[U8], pos: I64) -> U16 {
 @Inline
 fun ReadBeU32Slice(data: Slice[U8], pos: I64) -> U32 {
 	fixed (data) {
+		// SAFETY: `data` is pinned by `fixed`; callers verify `0 <= pos` and `data.Len() - pos >= 4` before calling.
 		unsafe {
 			let p = data.AsPtr() + pos
 			((p[0] as U32) << 24u32) | ((p[1] as U32) << 16u32) | ((p[2] as U32) << 8u32) | (p[3] as U32)
@@ -46,6 +50,7 @@ fun ReadBeU32Slice(data: Slice[U8], pos: I64) -> U32 {
 @Inline
 fun ReadBeU64Slice(data: Slice[U8], pos: I64) -> U64 {
 	fixed (data) {
+		// SAFETY: `data` is pinned by `fixed`; callers verify `0 <= pos` and `data.Len() - pos >= 8` before calling.
 		unsafe {
 			let p = data.AsPtr() + pos
 			let hi = ((p[0] as U64) << 24u64) | ((p[1] as U64) << 16u64) | ((p[2] as U64) << 8u64) | (p[3] as U64)
