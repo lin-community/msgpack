@@ -1,6 +1,6 @@
 [package]
 name = "msgpack"
-version = "0.2.3"
+version = "0.2.4"
 lin = ">=0.22.0-rc.1"
 entry = "src"
 description = "Pure-Lin MessagePack and RFC 8949 CBOR binary serialization codecs with std.json interoperability."
