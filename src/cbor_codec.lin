@@ -1,3 +1,142 @@
+import std.json
+
+// ============================================================================
+// `std.json` Value Bridge & Full RFC 8259 JSON Text Bridge
+// ============================================================================
+
+/// Converts a `std.json.Value` tree into a `msgpack.Value`.
+pub fun FromJsonValue(j: json.Value) -> Value {
+	match j {
+		.Null => Value.Nil
+		.Bool(b) => Value.Bool(b)
+		.Int(n) => Value.Int(n)
+		.Float(f) => Value.Float(f)
+		.Str(s) => Value.Str(s)
+		.Arr(items) => {
+			let out: List[Value] = List[Value].WithCapacity(items.Len())
+			for item in items {
+				out.Push(FromJsonValue(item))
+			}
+			Value.Array(out)
+		}
+		.Obj(entries) => {
+			let out: List[struct(Value, Value)] = List[struct(Value, Value)].WithCapacity(entries.Len())
+			for k, val in entries {
+				out.Push(.(Value.Str(k), FromJsonValue(val)))
+			}
+			Value.Map(out)
+		}
+	}
+}
+
+fun ToJsonValueAtDepth(v: Value, depth: I64) -> json.Value ! MsgpackError {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err(MsgpackError.New(.LimitExceeded, "msgpack: maximum nesting depth exceeded"))
+	}
+	match v {
+		.Nil => .Ok(json.Value.Null)
+		.Simple(sv) => {
+			if sv == 23u8 {
+				.Ok(json.Value.Null)
+			} else {
+				.Err(MsgpackError.New(.Unsupported, "msgpack: unassigned CBOR Simple value cannot convert to std.json.Value"))
+			}
+		}
+		.Bool(b) => .Ok(json.Value.Bool(b))
+		.Int(n) => .Ok(json.Value.Int(n))
+		.Uint(u) => {
+			if u <= MAX_I64_AS_U64 {
+				.Ok(json.Value.Int(u as I64))
+			} else {
+				.Err(MsgpackError.New(.LimitExceeded, "msgpack: Uint exceeds I64 range of std.json.Value"))
+			}
+		}
+		.Float(f) => {
+			let bits = F64ToBits(f)
+			if IsNanBits64(bits) || IsInfiniteBits64(bits) {
+				return .Err(MsgpackError.New(.Unsupported, "msgpack: non-finite Float cannot convert to JSON"))
+			}
+			.Ok(json.Value.Float(f))
+		}
+		.Str(s) => .Ok(json.Value.Str(s))
+		.Array(items) => {
+			let out: List[json.Value] = List[json.Value].WithCapacity(items.Len())
+			for item in items {
+				out.Push(try ToJsonValueAtDepth(item, depth + 1))
+			}
+			.Ok(json.Value.Arr(out))
+		}
+		.Map(entries) => {
+			let out: Map[String, json.Value] = Map[String, json.Value].WithCapacity(entries.Len())
+			for pair in entries {
+				let keyStr = match pair.0.UnwrapTags() {
+					.Str(k) => k
+					_ => return .Err(MsgpackError.New(.Unsupported, "msgpack: JSON object keys must be strings"))
+				}
+				if out.Has(keyStr) {
+					return .Err(MsgpackError.New(
+						.InvalidInput,
+						"msgpack: duplicate object key \"" + keyStr + "\" cannot convert to std.json.Value",
+					))
+				}
+				let jv = try ToJsonValueAtDepth(pair.1, depth + 1)
+				out.Set(keyStr, jv)
+			}
+			.Ok(json.Value.Obj(out))
+		}
+		.Tag(_, inner) => ToJsonValueAtDepth(*inner, depth + 1)
+		.Bin(_) => .Err(MsgpackError.New(.Unsupported, "msgpack: binary payload cannot convert directly to std.json.Value"))
+		.Ext(_, _) => .Err(MsgpackError.New(.Unsupported, "msgpack: extension payload cannot convert directly to std.json.Value"))
+	}
+}
+
+/// Converts a `msgpack.Value` into a `std.json.Value`, returning an error on types incompatible with `std.json.Value`
+/// (such as non-string map keys, non-finite floats, `Uint > I64_MAX`, or raw binary/ext payloads).
+pub fun ToJsonValue(v: Value) -> json.Value ! MsgpackError {
+	ToJsonValueAtDepth(v, 0)
+}
+
+fun AppendEscapedJsonString(sb: StringBuilder, s: String) {
+	sb.AppendByte(b'"')
+	let n = s.Len()
+	var segStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		if b == b'"' || b == b'\\' || b < 0x20u8 {
+			if i > segStart {
+				sb.Append(s.Slice(segStart, i))
+			}
+			if b == b'"' {
+				sb.Append(#"\""#)
+			} else if b == b'\\' {
+				sb.Append(#"\\"#)
+			} else if b == 0x08u8 {
+				sb.Append("\\b")
+			} else if b == 0x0Cu8 {
+				sb.Append("\\f")
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else {
+				let v = b as I64
+				sb.Append("\\u00")
+				sb.AppendByte(JSON_HEX_DIGITS[(v >> 4) & 15])
+				sb.AppendByte(JSON_HEX_DIGITS[v & 15])
+			}
+			segStart = i + 1
+		}
+		i += 1
+	}
+	if n > segStart {
+		sb.Append(s.Slice(segStart, n))
+	}
+	sb.AppendByte(b'"')
+}
+
 fun WriteJsonTextInto(sb: StringBuilder, v: Value, depth: I64) -> Bool ! MsgpackError {
 	if depth > MAX_NESTING_DEPTH {
 		return .Err(MsgpackError.New(.LimitExceeded, "msgpack: maximum nesting depth exceeded"))

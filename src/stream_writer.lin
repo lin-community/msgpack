@@ -1,0 +1,247 @@
+//! Zero-AST streaming MessagePack token kind and encoder writing directly into `List[U8]`.
+
+/// Discriminator of the next MessagePack token peeked by `MsgpackReader`.
+pub enum MsgpackKind {
+	Nil
+	Bool
+	Int
+	Uint
+	Float
+	Str
+	Bin
+	Array
+	Map
+	Ext
+}
+
+def MsgpackKind: Eq {
+	pub fun Eq(self, other: MsgpackKind) -> Bool {
+		match self {
+			.Nil => match other {
+				.Nil => true
+				_ => false
+			}
+			.Bool => match other {
+				.Bool => true
+				_ => false
+			}
+			.Int => match other {
+				.Int => true
+				_ => false
+			}
+			.Uint => match other {
+				.Uint => true
+				_ => false
+			}
+			.Float => match other {
+				.Float => true
+				_ => false
+			}
+			.Str => match other {
+				.Str => true
+				_ => false
+			}
+			.Bin => match other {
+				.Bin => true
+				_ => false
+			}
+			.Array => match other {
+				.Array => true
+				_ => false
+			}
+			.Map => match other {
+				.Map => true
+				_ => false
+			}
+			.Ext => match other {
+				.Ext => true
+				_ => false
+			}
+		}
+	}
+}
+
+/// Zero-AST streaming MessagePack encoder writing directly into a caller-provided or owned `List[U8]`.
+pub struct MsgpackWriter {
+	buf: List[U8]
+}
+
+def MsgpackWriter {
+	/// Creates a new `MsgpackWriter` with initial capacity.
+	pub fun New() -> MsgpackWriter {
+		MsgpackWriter{ buf: List[U8].WithCapacity(64) }
+	}
+
+	/// Creates a `MsgpackWriter` that appends directly into caller-provided `dst`.
+	pub fun Into(dst: List[U8]) -> MsgpackWriter {
+		MsgpackWriter{ buf: dst }
+	}
+
+	/// Clears the internal buffer while preserving capacity.
+	pub fun Reset(var self) {
+		self.buf.Clear()
+	}
+
+	/// Returns the number of encoded bytes currently buffered.
+	pub fun Len(self) -> I64 {
+		self.buf.Len()
+	}
+
+	/// Returns a zero-copy `Slice[U8]` view of the encoded bytes.
+	pub fun AsSlice(self) -> Slice[U8] {
+		self.buf.AsSlice()
+	}
+
+	/// Returns a copy of the encoded bytes.
+	pub fun Bytes(self) -> List[U8] {
+		let out = List[U8].WithCapacity(self.buf.Len())
+		out.AppendSlice(self.buf.AsSlice())
+		out
+	}
+
+	pub fun WriteNil(var self) {
+		self.buf.Push(MP_NIL)
+	}
+
+	pub fun WriteBool(var self, v: Bool) {
+		self.buf.Push(if v { MP_TRUE } else { MP_FALSE })
+	}
+
+	pub fun WriteInt(var self, n: I64) {
+		EncodeMsgpackInt(self.buf, n)
+	}
+
+	pub fun WriteUint(var self, u: U64) {
+		EncodeMsgpackUint(self.buf, u)
+	}
+
+	pub fun WriteFloat(var self, f: F64) {
+		self.buf.Push(MP_FLOAT64)
+		WriteBeU64(self.buf, F64ToBits(f))
+	}
+
+	pub fun WriteFloat32(var self, f: F32) {
+		self.buf.Push(MP_FLOAT32)
+		WriteBeU32(self.buf, F32ToBits(f))
+	}
+
+	pub fun WriteStrBytes(var self, sb: Slice[U8]) -> Unit ! MsgpackError {
+		let n = sb.Len()
+		if n > MAX_U32_AS_I64 {
+			return .Err(MsgpackError.New(.LimitExceeded, "msgpack: string exceeds 32-bit byte length limit"))
+		}
+		if n <= 31 {
+			self.buf.Push((0xA0 | n) as U8)
+		} else if n <= 255 {
+			self.buf.Push(MP_STR8)
+			self.buf.Push(n as U8)
+		} else if n <= 65535 {
+			self.buf.Push(MP_STR16)
+			WriteBeU16(self.buf, n as U16)
+		} else {
+			self.buf.Push(MP_STR32)
+			WriteBeU32(self.buf, n as U32)
+		}
+		if n > 0 {
+			self.buf.AppendSlice(sb)
+		}
+		.Ok(.())
+	}
+
+	pub fun WriteStr(var self, s: String) -> Unit ! MsgpackError {
+		self.WriteStrBytes(s.Bytes())
+	}
+
+	pub fun WriteBinSlice(var self, bs: Slice[U8]) -> Unit ! MsgpackError {
+		let n = bs.Len()
+		if n > MAX_U32_AS_I64 {
+			return .Err(MsgpackError.New(.LimitExceeded, "msgpack: binary payload exceeds 32-bit byte length limit"))
+		}
+		if n <= 255 {
+			self.buf.Push(MP_BIN8)
+			self.buf.Push(n as U8)
+		} else if n <= 65535 {
+			self.buf.Push(MP_BIN16)
+			WriteBeU16(self.buf, n as U16)
+		} else {
+			self.buf.Push(MP_BIN32)
+			WriteBeU32(self.buf, n as U32)
+		}
+		if n > 0 {
+			self.buf.AppendSlice(bs)
+		}
+		.Ok(.())
+	}
+
+	pub fun WriteArrayHeader(var self, count: I64) -> Unit ! MsgpackError {
+		if count < 0 || count > MAX_U32_AS_I64 {
+			return .Err(MsgpackError.New(.LimitExceeded, "msgpack: array count out of 32-bit range"))
+		}
+		if count <= 15 {
+			self.buf.Push((0x90 | count) as U8)
+		} else if count <= 65535 {
+			self.buf.Push(MP_ARRAY16)
+			WriteBeU16(self.buf, count as U16)
+		} else {
+			self.buf.Push(MP_ARRAY32)
+			WriteBeU32(self.buf, count as U32)
+		}
+		.Ok(.())
+	}
+
+	pub fun WriteMapHeader(var self, count: I64) -> Unit ! MsgpackError {
+		if count < 0 || count > MAX_U32_AS_I64 {
+			return .Err(MsgpackError.New(.LimitExceeded, "msgpack: map count out of 32-bit range"))
+		}
+		if count <= 15 {
+			self.buf.Push((0x80 | count) as U8)
+		} else if count <= 65535 {
+			self.buf.Push(MP_MAP16)
+			WriteBeU16(self.buf, count as U16)
+		} else {
+			self.buf.Push(MP_MAP32)
+			WriteBeU32(self.buf, count as U32)
+		}
+		.Ok(.())
+	}
+
+	pub fun WriteExtSlice(var self, extType: I8, payload: Slice[U8]) -> Unit ! MsgpackError {
+		let n = payload.Len()
+		if n > MAX_U32_AS_I64 {
+			return .Err(MsgpackError.New(.LimitExceeded, "msgpack: ext payload exceeds 32-bit byte length limit"))
+		}
+		let tByte = extType as U8
+		if n == 1 {
+			self.buf.Push(MP_FIXEXT1)
+			self.buf.Push(tByte)
+		} else if n == 2 {
+			self.buf.Push(MP_FIXEXT2)
+			self.buf.Push(tByte)
+		} else if n == 4 {
+			self.buf.Push(MP_FIXEXT4)
+			self.buf.Push(tByte)
+		} else if n == 8 {
+			self.buf.Push(MP_FIXEXT8)
+			self.buf.Push(tByte)
+		} else if n == 16 {
+			self.buf.Push(MP_FIXEXT16)
+			self.buf.Push(tByte)
+		} else if n <= 255 {
+			self.buf.Push(MP_EXT8)
+			self.buf.Push(n as U8)
+			self.buf.Push(tByte)
+		} else if n <= 65535 {
+			self.buf.Push(MP_EXT16)
+			WriteBeU16(self.buf, n as U16)
+			self.buf.Push(tByte)
+		} else {
+			self.buf.Push(MP_EXT32)
+			WriteBeU32(self.buf, n as U32)
+			self.buf.Push(tByte)
+		}
+		if n > 0 {
+			self.buf.AppendSlice(payload)
+		}
+		.Ok(.())
+	}
+}

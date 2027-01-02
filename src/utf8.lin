@@ -431,6 +431,18 @@ fun MsgpackContainerHeaderSize(n: I64) -> I64 {
 	}
 }
 
+fun EstimateMsgpackArrayLarge(items: List[Value], depth: I64, hdr: I64) -> I64 {
+	let n = items.Len()
+	let a = EstimateMsgpackSize(items[0], depth + 1)
+	let b = EstimateMsgpackSize(items[n - 1], depth + 1)
+	let per = if a > b { a } else { b }
+	let maxAdd = MAX_ENCODE_PREALLOC - hdr
+	if per > 0 && n > maxAdd / per {
+		return MAX_ENCODE_PREALLOC
+	}
+	hdr + per * n
+}
+
 fun EstimateMsgpackSize(v: Value, depth: I64) -> I64 {
 	if depth > MAX_NESTING_DEPTH {
 		return 0
@@ -456,9 +468,13 @@ fun EstimateMsgpackSize(v: Value, depth: I64) -> I64 {
 			MsgpackBinHeaderSize(n) + n
 		}
 		.Array(items) => {
-			var total = MsgpackContainerHeaderSize(items.Len())
+			let n = items.Len()
+			var total = MsgpackContainerHeaderSize(n)
 			if total >= MAX_ENCODE_PREALLOC {
 				return MAX_ENCODE_PREALLOC
+			}
+			if n > 8 {
+				return EstimateMsgpackArrayLarge(items, depth, total)
 			}
 			for item in items {
 				total += EstimateMsgpackSize(item, depth + 1)
